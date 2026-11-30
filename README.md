@@ -6,7 +6,7 @@ Local-first CLI that audits monthly AI coding-agent token usage across Claude Co
 
 - **Per-task spend breakdown** — extraction, code review, feature work, debugging, … not just per-model totals.
 - **Right-sizing recommendations** — flags the Opus runs that would have been fine on Sonnet, the Sonnet runs that would have been fine on Haiku, and prices the delta against real list prices.
-- **No API keys, no proxy, no cloud** — reads the JSONL logs the CLIs already write to disk. Cursor and Gemini come in via dropped CSV/JSONL.
+- **No API keys, no proxy, no cloud** — the costed report reads only the JSONL logs the CLIs already write to disk. Cursor and Gemini come in via dropped CSV/JSONL. (The one exception is the opt-in [`codex-usage`](#cross-device-codex-usage) command, which reads account-wide totals through the Codex CLI's own authenticated app-server — still no API key of ours.)
 
 ## Install
 
@@ -156,6 +156,53 @@ tokencounter reconcile --month 2026-04
 ```
 
 Compares native-parser totals to `ccusage daily --json` and warns if delta > 5%.
+
+## Cross-device Codex usage
+
+Local logs only see the machine they were written on. Codex's own `/usage`
+reports account-wide totals aggregated server-side across every device and
+platform (local CLI, Codex Cloud, web). `codex-usage` reads the same data via
+the Codex CLI app-server and shows how much of your Codex usage happened
+off this machine:
+
+```bash
+tokencounter codex-usage --month 2026-07
+tokencounter codex-usage --month 2026-07 --json      # raw account payload
+```
+
+```
+Codex account usage — 2026-07
+  Account-wide (all devices)  : 332,153,484   100%
+  Parsed from local logs      : 134,341,605    40%
+  Off-device (Cloud/web/other): 197,811,879    60%   ⚠ not in cost report
+rate window used: 3% (7d)  resets 2026-08-15 20:45 UTC  plan: plus  credits: $4,321.12
+```
+
+Notes:
+
+- This is the **one command that makes a live network call**. It goes through
+  `codex app-server`, which supplies its own authentication from your existing
+  `codex login` — TokenCounter never reads, stores, or transmits any credential.
+  Every other command stays fully offline.
+- The account endpoint returns **token counts only** — no model, token-type, or
+  cost breakdown — so it is shown as a coverage layer and is deliberately *not*
+  folded into the priced report.
+- Requires the Codex CLI on PATH and a logged-in account (`codex login`).
+
+The same coverage can be baked into the HTML dashboard as a panel:
+
+```bash
+tokencounter dashboard --month 2026-07 --cross-device
+tokencounter export-month --month 2026-07 --cross-device
+```
+
+`--cross-device` is the only dashboard path that makes a network call, and it
+degrades gracefully — if Codex isn't installed or logged in, the dashboard is
+still written, just without the panel. The embedded block is **share-safe**: it
+carries the token coverage split, rate-limit percentage, and plan tier, but
+deliberately **not** the account credit balance, so the file stays safe to hand
+to someone else. The panel is account-level and does not respond to the
+dashboard's filters.
 
 ## Development
 
