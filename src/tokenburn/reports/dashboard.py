@@ -95,8 +95,14 @@ def build_dashboard_payload(
     pricing: PricingTable | None = None,
     provider_filter: str | None = None,
     max_table_rows: int | None = None,
+    codex_usage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the JSON payload embedded in the dashboard HTML."""
+    """Build the JSON payload embedded in the dashboard HTML.
+
+    ``codex_usage`` is an optional share-safe cross-device coverage block (see
+    codex_account.coverage_dashboard_payload). When present it powers the Codex
+    coverage panel; it is account-level and filter-independent.
+    """
     max_rows = max_table_rows if max_table_rows is not None else cfg.dashboard.max_table_rows
 
     where_provider = "AND provider = :p" if provider_filter else ""
@@ -331,6 +337,16 @@ def build_dashboard_payload(
             f"Session table capped at {max_rows:,} rows (dashboard.max_table_rows); "
             "charts reflect the displayed rows only."
         )
+    if (
+        codex_usage
+        and codex_usage.get("account_has_data")
+        and (codex_usage.get("off_device_pct") or 0) >= 5
+    ):
+        warnings.append(
+            f"{codex_usage['off_device_pct']:.0f}% of Codex tokens this period came from "
+            "other devices (Codex Cloud/web/another machine) and are NOT in the cost "
+            "figures below — see the Codex cross-device coverage panel."
+        )
 
     return {
         "meta": {
@@ -346,6 +362,7 @@ def build_dashboard_payload(
         "subscriptions": subscriptions,
         "subscription_total_usd": subscription_total,
         "warnings": warnings,
+        "codex_usage": codex_usage,
         "caveats": _PROVIDER_CAVEATS,
         "privacy": {
             "store_raw_prompts": cfg.privacy.store_raw_prompts,
@@ -636,6 +653,32 @@ def _static_pricing(payload: dict[str, Any]) -> str:
     return _table(headers, rows)
 
 
+def _static_codex_coverage(payload: dict[str, Any]) -> str:
+    """No-JS twin of the interactive Codex coverage panel (empty when absent)."""
+    cu = payload.get("codex_usage")
+    if not cu:
+        return ""
+    hint = "account-wide vs this machine"
+    if not cu.get("account_has_data"):
+        body = (
+            '<div class="muted">The Codex account reported no usage for this date '
+            "range, so cross-device coverage can't be computed. Local logs: "
+            f"<b>{_fmt_int(cu.get('local_tokens'))}</b> tokens.</div>"
+        )
+        return _panel("Codex cross-device coverage", body, hint)
+    rows = [
+        ("Account-wide (all devices)", cu.get("account_tokens"), 100),
+        ("On this machine — in the cost report", cu.get("local_tokens"), cu.get("local_pct")),
+        ("Off-device (Cloud / web / other) — not costed", cu.get("off_device_tokens"), cu.get("off_device_pct")),
+    ]
+    body = "".join(
+        f'<div class="bar-row"><span class="lab">{_esc(label)}</span>'
+        f'<span class="val">{_fmt_int(tokens)} &middot; {_fixed(pct or 0, 0)}%</span></div>'
+        for label, tokens, pct in rows
+    )
+    return _panel("Codex cross-device coverage", body, hint)
+
+
 def render_static_fallback(payload: dict[str, Any]) -> str:
     """Server-rendered no-JavaScript view of the same payload.
 
@@ -672,6 +715,9 @@ def render_static_fallback(payload: dict[str, Any]) -> str:
         )
 
     parts.append(_static_cards(sessions, payload))
+    coverage = _static_codex_coverage(payload)
+    if coverage:
+        parts.append(coverage)
 
     if not sessions:
         parts.append(
@@ -858,6 +904,13 @@ th.num,td.num{text-align:right;font-variant-numeric:tabular-nums}
 .caveat{font-size:12.5px;color:var(--muted);margin:6px 0}
 .caveat b{color:var(--fg)}
 .muted{color:var(--muted)}
+.cov-bar{display:flex;height:24px;border-radius:6px;overflow:hidden;background:var(--panel2);margin:4px 0 12px}
+.cov-bar .seg{height:100%}
+.cov-rows{display:grid;grid-template-columns:1fr auto auto;gap:2px 14px;font-size:13px;align-items:baseline}
+.cov-rows .n{text-align:right;font-variant-numeric:tabular-nums}
+.cov-rows .p{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;min-width:44px}
+.cov-swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.cov-meta{margin-top:12px;font-size:12.5px;color:var(--muted)}
 svg{display:block}
 /* Progressive enhancement: [hidden] must beat the display rules above, so the
    static view and the interactive view can never both be on screen. */
@@ -883,6 +936,11 @@ svg{display:block}
   <div id="tb-app" hidden>
   <div class="warnings" id="warnings"></div>
   <div class="cards" id="cards"></div>
+
+  <div class="panel" id="codex-coverage" style="display:none">
+    <h2>Codex cross-device coverage <span class="hint">account-wide vs this machine · not affected by filters</span></h2>
+    <div id="codex-coverage-body"></div>
+  </div>
 
   <div class="controls" id="controls">
     <div class="group"><label>Metric</label>
@@ -1298,6 +1356,56 @@ function renderAll(){
 
 function esc(s){return (''+ (s==null?'':s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
+// ---------- Codex cross-device coverage (account-level; filter-independent) ----------
+const COV_LOCAL_COLOR = '#5b9cff';    // --c0, "on this machine"
+const COV_OFFDEV_COLOR = '#f7c948';   // --c3, "off-device" (matches warning hue)
+function renderCodexCoverage(){
+  const cu = DATA.codex_usage;
+  if(!cu) return;  // panel stays display:none when the coverage call wasn't run
+  const panel = document.getElementById('codex-coverage');
+  const body = document.getElementById('codex-coverage-body');
+  panel.style.display = '';
+
+  if(!cu.account_has_data){
+    body.innerHTML = `<div class="muted">The Codex account reported no usage for this date range, `+
+      `so cross-device coverage can't be computed. Local logs: `+
+      `<b>${fmtInt(cu.local_tokens)}</b> tokens.</div>`;
+    return;
+  }
+
+  const localPct = +cu.local_pct || 0, offPct = +cu.off_device_pct || 0;
+  const bar = `<div class="cov-bar" title="on this machine ${localPct}% · off-device ${offPct}%">`+
+    `<span class="seg" style="width:${localPct}%;background:${COV_LOCAL_COLOR}"></span>`+
+    `<span class="seg" style="width:${offPct}%;background:${COV_OFFDEV_COLOR}"></span></div>`;
+
+  const row = (swatch,label,tokens,pct)=>
+    `<div>${swatch?`<span class="cov-swatch" style="background:${swatch}"></span>`:''}${label}</div>`+
+    `<div class="n">${fmtInt(tokens)}</div><div class="p">${pct==null?'':pct+'%'}</div>`;
+
+  body.innerHTML = bar +
+    `<div class="cov-rows">`+
+      row('', '<b>Account-wide</b> (all devices)', cu.account_tokens, 100)+
+      row(COV_LOCAL_COLOR, 'On this machine — in the cost report', cu.local_tokens, Math.round(localPct))+
+      row(COV_OFFDEV_COLOR, 'Off-device (Cloud / web / other) — <b>not costed</b>', cu.off_device_tokens, Math.round(offPct))+
+    `</div>` +
+    codexCoverageMeta(cu);
+}
+function codexCoverageMeta(cu){
+  const bits = [];
+  if(cu.rate_used_percent!=null){
+    const win = cu.rate_window_days ? ` (${cu.rate_window_days}d window)` : '';
+    bits.push(`rate limit used: <b>${esc(cu.rate_used_percent)}%</b>${win}`);
+  }
+  if(cu.plan_type) bits.push(`plan: ${esc(cu.plan_type)}`);
+  if(cu.lifetime_tokens!=null) bits.push(`lifetime: ${fmtCompact(cu.lifetime_tokens)} tokens`);
+  if(cu.current_streak_days!=null) bits.push(`streak: ${esc(cu.current_streak_days)}d`);
+  const line = bits.length ? `<div class="cov-meta">${bits.join(' · ')}</div>` : '';
+  return line +
+    `<div class="cov-meta">Live read via <code>codex app-server</code> at generate time. `+
+    `Account totals are token counts only — no model or cost breakdown — so this panel `+
+    `sits outside the priced report and does not respond to the filters above.</div>`;
+}
+
 // ---------- init ----------
 function init(){
   const r=DATA.meta.range;
@@ -1328,6 +1436,7 @@ function init(){
   if(SESS.length===0){document.getElementById('session-panel').insertAdjacentHTML('beforeend','<div class="muted">No usage events in this range.</div>');}
 
   thead();
+  renderCodexCoverage();
   renderPricing();
   renderCaveats();
   renderPrivacy();

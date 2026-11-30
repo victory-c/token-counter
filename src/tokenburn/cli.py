@@ -408,15 +408,56 @@ def export(
         typer.echo(text)
 
 
-def _build_dashboard_html(db, rng: DateRange, cfg: AppConfig, provider_filter: str | None) -> str:
+def _build_dashboard_html(
+    db,
+    rng: DateRange,
+    cfg: AppConfig,
+    provider_filter: str | None,
+    codex_usage: dict | None = None,
+) -> str:
     """Build the standalone dashboard HTML string from the DB (no re-scan)."""
     from .reports.dashboard import build_dashboard_payload, render_dashboard_html
 
     pricing = _load_pricing(cfg)
     payload = build_dashboard_payload(
-        db, rng, cfg, pricing=pricing, provider_filter=provider_filter
+        db, rng, cfg, pricing=pricing, provider_filter=provider_filter, codex_usage=codex_usage
     )
     return render_dashboard_html(payload)
+
+
+def _maybe_codex_coverage(db, rng: DateRange, provider_filter: str | None, enabled: bool) -> dict | None:
+    """Fetch cross-device Codex coverage for the dashboard, or None.
+
+    Opt-in (``--cross-device``) because it is the only path that makes a live
+    network call. Degrades gracefully: any failure (Codex not installed, not
+    logged in, app-server error) prints a warning and returns None so the
+    dashboard is still written without the panel. Skipped when the dashboard is
+    filtered to a non-Codex provider, where the panel would be irrelevant.
+    """
+    if not enabled:
+        return None
+    if provider_filter is not None and provider_filter != "codex":
+        console.print(
+            "[yellow]--cross-device ignored: dashboard is filtered to "
+            f"'{provider_filter}', not codex.[/yellow]"
+        )
+        return None
+
+    from .adapters.codex_account import (
+        CodexAppServerError,
+        coverage_dashboard_payload,
+        coverage_for_range,
+        fetch_codex_account,
+    )
+
+    local_tokens = _local_codex_tokens(db, rng)
+    try:
+        snapshot = fetch_codex_account()
+    except CodexAppServerError as exc:
+        console.print(f"[yellow]Cross-device Codex coverage skipped:[/yellow] {exc}")
+        return None
+    coverage = coverage_for_range(snapshot.usage, local_tokens, rng.start, rng.end)
+    return coverage_dashboard_payload(snapshot, coverage)
 
 
 def _warn_if_empty(cfg: AppConfig, db, rng: DateRange, provider: str | None) -> None:
@@ -459,12 +500,18 @@ def dashboard(
     output: Path | None = typer.Option(None, "--output", help="Write to this file (overrides default ~/Downloads path)"),
     open_: bool = typer.Option(False, "--open", help="Open the dashboard in the default browser"),
     no_scan: bool = typer.Option(False, "--no-scan", help="Skip scanning sources; use the existing DB only"),
+    cross_device: bool = typer.Option(
+        False,
+        "--cross-device",
+        help="Add a Codex cross-device coverage panel (one live read via `codex app-server`)",
+    ),
     config: Path | None = typer.Option(None, help="Config path"),
 ) -> None:
     """Generate a standalone interactive HTML dashboard.
 
     Scans your configured log sources into the DB first (use --no-scan to skip
-    and render from existing data only).
+    and render from existing data only). Pass --cross-device to add a Codex
+    account-wide coverage panel (the one feature that makes a live network call).
     """
     cfg = load_config(config or DEFAULT_CONFIG_PATH)
     rng = _resolve_range(month, frm, to, cfg.timezone)
@@ -473,7 +520,8 @@ def dashboard(
     if not no_scan:
         _ingest(cfg, db, rng, provider)
 
-    html = _build_dashboard_html(db, rng, cfg, provider)
+    codex_usage = _maybe_codex_coverage(db, rng, provider, cross_device)
+    html = _build_dashboard_html(db, rng, cfg, provider, codex_usage=codex_usage)
 
     if output:
         out_path = expand(output)
@@ -506,6 +554,11 @@ def export_month(
     by_task: bool = typer.Option(False, "--by-task", help="Include task-classification sections in the Markdown report"),
     open_dashboard: bool = typer.Option(False, "--open-dashboard", help="Open the dashboard after generating"),
     no_scan: bool = typer.Option(False, "--no-scan", help="Skip scanning sources; use the existing DB only"),
+    cross_device: bool = typer.Option(
+        False,
+        "--cross-device",
+        help="Add a Codex cross-device coverage panel (one live read via `codex app-server`)",
+    ),
     config: Path | None = typer.Option(None, help="Config path"),
 ) -> None:
     """Generate BOTH the Markdown report and the HTML dashboard.
@@ -549,7 +602,8 @@ def export_month(
 
     html_ok = False
     try:
-        html = _build_dashboard_html(db, rng, cfg, provider)
+        codex_usage = _maybe_codex_coverage(db, rng, provider, cross_device)
+        html = _build_dashboard_html(db, rng, cfg, provider, codex_usage=codex_usage)
         html_path.write_text(html)
         html_ok = True
         console.print(f"[green]Generated interactive HTML dashboard:[/green] {html_path}")
@@ -805,6 +859,139 @@ def reconcile(
     rng = month_range(month, cfg.timezone)
     db = open_db(expand(cfg.db_path))
     reconcile_with_ccusage(db, rng, console)
+
+
+def _local_codex_tokens(db, rng: DateRange) -> int:
+    rows = list(
+        db.query(
+            """
+            SELECT COALESCE(SUM(total_tokens), 0) AS total
+            FROM usage_events
+            WHERE provider = 'codex' AND local_date BETWEEN :s AND :e
+            """,
+            {"s": rng.start.isoformat(), "e": rng.end.isoformat()},
+        )
+    )
+    return int(rows[0]["total"]) if rows else 0
+
+
+@app.command(name="codex-usage")
+def codex_usage(
+    month: str | None = typer.Option(None, "--month", help="YYYY-MM"),
+    frm: str | None = typer.Option(None, "--from", help="YYYY-MM-DD"),
+    to: str | None = typer.Option(None, "--to", help="YYYY-MM-DD"),
+    as_json: bool = typer.Option(False, "--json", help="Emit the raw account payload"),
+    timeout: float = typer.Option(30.0, "--timeout", help="app-server timeout (s)"),
+    config: Path | None = typer.Option(None, help="Config path"),
+) -> None:
+    """Show account-wide Codex usage across all devices, via the Codex app-server.
+
+    Unlike every other command this makes one live, read-only call through
+    `codex app-server` (which supplies its own auth — no API key or token is
+    read here). It surfaces usage that happened off this machine and never
+    reached the local logs. The account figures are token counts only, with no
+    model/cost breakdown, so they are shown as a coverage layer rather than
+    folded into the cost report.
+    """
+    from datetime import UTC, datetime
+
+    from .adapters.codex_account import (
+        CodexAppServerError,
+        CodexNotAuthenticatedError,
+        CodexNotInstalledError,
+        coverage_for_range,
+        fetch_codex_account,
+    )
+
+    cfg = load_config(config or DEFAULT_CONFIG_PATH)
+    rng = _resolve_range(month, frm, to, cfg.timezone)
+    db = open_db(expand(cfg.db_path))
+    local_tokens = _local_codex_tokens(db, rng)
+
+    try:
+        snapshot = fetch_codex_account(timeout=timeout)
+    except CodexNotInstalledError as exc:
+        console.print(f"[yellow]{exc}[/yellow]")
+        raise typer.Exit(code=1) from exc
+    except CodexNotAuthenticatedError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    except CodexAppServerError as exc:
+        console.print(f"[red]Could not read Codex account usage:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        payload = {
+            "range": {"start": rng.start.isoformat(), "end": rng.end.isoformat()},
+            "local_tokens": local_tokens,
+            "summary": snapshot.usage.__dict__ | {"daily_buckets": len(snapshot.usage.daily_buckets)},
+            "daily_usage_buckets": [
+                {"start_date": b.start_date.isoformat(), "tokens": b.tokens}
+                for b in snapshot.usage.daily_buckets
+            ],
+            "rate_limit": snapshot.rate_limit.__dict__ if snapshot.rate_limit else None,
+        }
+        console.print_json(json.dumps(payload, default=str))
+        return
+
+    cov = coverage_for_range(snapshot.usage, local_tokens, rng.start, rng.end)
+    label = _range_label(month, rng)
+
+    table = Table(title=f"Codex account usage — {label}")
+    table.add_column("Source")
+    table.add_column("Tokens", justify="right")
+    table.add_column("Share", justify="right")
+    if cov.account_has_data:
+        table.add_row("Account-wide (all devices)", f"{cov.account_tokens:,}", "100%")
+        table.add_row(
+            "Parsed from local logs", f"{cov.local_tokens:,}", f"{cov.local_pct:.0f}%"
+        )
+        table.add_row(
+            "[yellow]Off-device (Cloud/web/other)[/yellow]",
+            f"[yellow]{cov.off_device_tokens:,}[/yellow]",
+            f"[yellow]{cov.off_device_pct:.0f}%[/yellow]",
+        )
+    else:
+        table.add_row("Account-wide (all devices)", "[dim]no data for range[/dim]", "")
+        table.add_row("Parsed from local logs", f"{cov.local_tokens:,}", "")
+    console.print(table)
+
+    rl = snapshot.rate_limit
+    if rl is not None:
+        parts: list[str] = []
+        if rl.used_percent is not None and rl.window_duration_mins:
+            window_days = rl.window_duration_mins / 1440
+            parts.append(f"rate window used: [bold]{rl.used_percent}%[/bold] ({window_days:.0f}d)")
+        if rl.resets_at:
+            resets = datetime.fromtimestamp(rl.resets_at, tz=UTC)
+            parts.append(f"resets {resets:%Y-%m-%d %H:%M} UTC")
+        if rl.plan_type:
+            parts.append(f"plan: {rl.plan_type}")
+        if rl.has_credits and rl.credit_balance:
+            parts.append(f"credits: ${float(rl.credit_balance):,.2f}")
+        if rl.spend_control_reached:
+            parts.append("[red]spend control reached[/red]")
+        if parts:
+            console.print("  ".join(parts))
+
+    summary = snapshot.usage
+    if summary.lifetime_tokens is not None:
+        streak = summary.current_streak_days or 0
+        console.print(
+            f"[dim]lifetime: {summary.lifetime_tokens:,} tokens · "
+            f"peak day: {summary.peak_daily_tokens or 0:,} · "
+            f"streak: {streak}d[/dim]"
+        )
+
+    if cov.account_has_data and cov.off_device_pct >= 5:
+        console.print(
+            f"[yellow]⚠ {cov.off_device_pct:.0f}% of Codex tokens this range came from "
+            "other devices and are NOT in the cost report.[/yellow]"
+        )
+    console.print(
+        "[dim]Source: live read via `codex app-server` (account/usage/read). "
+        "Account totals are token counts only — no model or cost breakdown.[/dim]"
+    )
 
 
 def main() -> None:

@@ -6,10 +6,11 @@ from datetime import UTC, date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
-from tokenburn.cli import app
+from tokenburn.cli import _maybe_codex_coverage, app
 from tokenburn.db import open_db, upsert_events
 from tokenburn.models import Confidence, DateRange, UsageEvent
 from tokenburn.pricing import PricingTable, default_pricing_path
@@ -507,6 +508,164 @@ def test_user_controlled_fields_are_escaped_in_dashboard_js():
     for site in ("esc(DATA.meta.generated_at)", "esc(DATA.meta.timezone)",
                  "esc(k)", "esc(v)", "esc(w)"):
         assert site in _HTML_TEMPLATE, f"missing expected escaping site: {site}"
+
+
+_CODEX_USAGE = {
+    "account_tokens": 332_153_484,
+    "local_tokens": 134_341_605,
+    "off_device_tokens": 197_811_879,
+    "local_pct": 40.4,
+    "off_device_pct": 59.6,
+    "account_has_data": True,
+    "rate_used_percent": 3,
+    "rate_window_days": 7,
+    "plan_type": "plus",
+    "lifetime_tokens": 979_235_900,
+    "current_streak_days": 19,
+}
+
+
+def test_payload_includes_codex_usage_and_warns(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    payload = build_dashboard_payload(db, _april(), cfg, codex_usage=_CODEX_USAGE)
+    assert payload["codex_usage"] == _CODEX_USAGE
+    assert any("other devices" in w and "60%" in w for w in payload["warnings"])
+
+
+def test_payload_codex_usage_absent_by_default(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    payload = build_dashboard_payload(db, _april(), cfg)
+    assert payload["codex_usage"] is None
+    assert not any("other devices" in w for w in payload["warnings"])
+
+
+def test_payload_no_codex_warning_when_off_device_small(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    low = {**_CODEX_USAGE, "off_device_pct": 2.0}
+    payload = build_dashboard_payload(db, _april(), cfg, codex_usage=low)
+    assert not any("other devices" in w for w in payload["warnings"])
+
+
+def test_render_includes_coverage_panel(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    payload = build_dashboard_payload(db, _april(), cfg, codex_usage=_CODEX_USAGE)
+    html = render_dashboard_html(payload)
+    assert 'id="codex-coverage"' in html
+    # The coverage numbers ride inside the JSON island and are rendered by JS.
+    block = re.search(r'type="application/json">(.*?)</script>', html, re.DOTALL)
+    data = json.loads(block.group(1).replace("<\\/", "</"))
+    assert data["codex_usage"]["off_device_tokens"] == 197_811_879
+
+
+def test_static_view_shows_coverage_numbers(tmp_path, tmp_app_config):
+    # The off-device warning points at the coverage panel, so the no-JS view
+    # must carry the same numbers rather than a dangling reference.
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    static = render_static_fallback(build_dashboard_payload(db, _april(), cfg, codex_usage=_CODEX_USAGE))
+    assert "Codex cross-device coverage" in static
+    assert "197,811,879" in static
+    assert "60%" in static
+
+
+def test_static_view_has_no_coverage_panel_by_default(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    static = render_static_fallback(build_dashboard_payload(db, _april(), cfg))
+    assert "cross-device" not in static
+
+
+def test_coverage_panel_account_strings_are_escaped():
+    # plan_type / rate_used_percent / current_streak_days come from the account
+    # API, so their innerHTML interpolations must pass through esc().
+    for site in ("esc(cu.plan_type)", "esc(cu.rate_used_percent)", "esc(cu.current_streak_days)"):
+        assert site in _HTML_TEMPLATE, f"coverage field not escaped: {site}"
+
+
+@pytest.mark.parametrize("pct,expect_warning", [(5.0, True), (4.9, False)])
+def test_codex_warning_threshold_boundary(tmp_path, tmp_app_config, pct, expect_warning):
+    # The off-device warning fires at >= 5%. off_device_pct is rounded to one
+    # decimal, so exactly 5.0 is reachable; pin the inclusive boundary so a
+    # `>= 5` -> `> 5` regression is caught.
+    cfg, _ = tmp_app_config
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    cu = {**_CODEX_USAGE, "off_device_pct": pct}
+    payload = build_dashboard_payload(db, _april(), cfg, codex_usage=cu)
+    warned = any("other devices" in w for w in payload["warnings"])
+    assert warned is expect_warning
+
+
+def _raise(exc):
+    def _boom(*args, **kwargs):
+        raise exc
+    return _boom
+
+
+@pytest.mark.parametrize("exc_name", ["CodexAppServerError", "CodexNotInstalledError", "CodexNotAuthenticatedError"])
+def test_maybe_codex_coverage_degrades_to_none(tmp_path, exc_name, monkeypatch):
+    # Hard constraint: --cross-device must NEVER make the dashboard fail. Every
+    # fetch failure (including the CodexAppServerError subclasses) must be
+    # swallowed into None, not raised. This is the sole mechanism upholding that
+    # guarantee, so lock it in against a future narrowing of the except clause.
+    import tokenburn.adapters.codex_account as ca
+
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    monkeypatch.setattr(ca, "fetch_codex_account", _raise(getattr(ca, exc_name)("boom")))
+    assert _maybe_codex_coverage(db, _april(), None, enabled=True) is None
+
+
+def test_maybe_codex_coverage_skips_non_codex_provider(tmp_path, monkeypatch):
+    # When the dashboard is filtered to a non-Codex provider the panel is
+    # irrelevant, so no live app-server call must be attempted at all.
+    import tokenburn.adapters.codex_account as ca
+
+    db = open_db(tmp_path / "t.sqlite")
+    _seed(db)
+    monkeypatch.setattr(ca, "fetch_codex_account", _raise(AssertionError("fetch must not run")))
+    assert _maybe_codex_coverage(db, _april(), "cursor", enabled=True) is None
+
+
+def test_maybe_codex_coverage_disabled_makes_no_call(tmp_path, monkeypatch):
+    import tokenburn.adapters.codex_account as ca
+
+    db = open_db(tmp_path / "t.sqlite")
+    monkeypatch.setattr(ca, "fetch_codex_account", _raise(AssertionError("fetch must not run")))
+    assert _maybe_codex_coverage(db, _april(), None, enabled=False) is None
+
+
+def test_cli_dashboard_cross_device_degrades_gracefully(tmp_path, monkeypatch):
+    # End-to-end: `dashboard --cross-device` on a machine where the fetch fails
+    # still writes the dashboard (exit 0), warns, and leaves codex_usage null.
+    import tokenburn.adapters.codex_account as ca
+
+    monkeypatch.setattr(ca, "fetch_codex_account", _raise(ca.CodexAppServerError("app-server down")))
+    runner = CliRunner()
+    cfg_path = _init_cfg(runner, tmp_path)
+    fixture = Path(__file__).parent / "fixtures" / "cursor" / "april.csv"
+    runner.invoke(app, ["import", "cursor", str(fixture), "--config", str(cfg_path)])
+
+    out = tmp_path / "dash.html"
+    r = runner.invoke(
+        app,
+        ["dashboard", "--month", "2026-04", "--output", str(out), "--config", str(cfg_path), "--no-scan", "--cross-device"],
+    )
+    assert r.exit_code == 0, r.output
+    assert out.exists()
+    assert "skipped" in r.output.lower()
+    block = re.search(r'type="application/json">(.*?)</script>', out.read_text(), re.DOTALL)
+    assert json.loads(block.group(1).replace("<\\/", "</"))["codex_usage"] is None
 
 
 def _init_cfg(runner: CliRunner, tmp_path: Path) -> Path:
