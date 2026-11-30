@@ -16,9 +16,12 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import AppConfig, expand
+from ..models import DateRange
+from ..util.dates import local_date
 from .taxonomy import all_keywords
 
 _KEYWORDS = all_keywords()
@@ -332,7 +335,22 @@ def codex_features(rollout_paths: Iterable[Path]) -> dict[str, SessionFeatures]:
 # ---------------------------------------------------------------------------
 
 
-def discover_claude_jsonl(cfg: AppConfig) -> list[Path]:
+def _modified_since_range_start(path: Path, cfg: AppConfig, range_: DateRange | None) -> bool:
+    """False only when `path` was last written before `range_` starts.
+
+    A file's mtime is its last write, so a file untouched since before the
+    range cannot contain sessions in it. Unreadable mtimes are kept.
+    """
+    if range_ is None:
+        return True
+    try:
+        mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    except OSError:
+        return True
+    return local_date(mtime, cfg.timezone) >= range_.start
+
+
+def discover_claude_jsonl(cfg: AppConfig, range_: DateRange | None = None) -> list[Path]:
     pcfg = cfg.providers.get("claude_code")
     if not pcfg or not pcfg.enabled:
         return []
@@ -340,11 +358,14 @@ def discover_claude_jsonl(cfg: AppConfig) -> list[Path]:
     for raw in pcfg.paths or ["~/.claude/projects"]:
         root = expand(raw)
         if root.exists():
-            out.extend(sorted(root.glob("**/*.jsonl")))
+            out.extend(
+                p for p in sorted(root.glob("**/*.jsonl"))
+                if _modified_since_range_start(p, cfg, range_)
+            )
     return out
 
 
-def discover_codex_rollouts(cfg: AppConfig) -> list[Path]:
+def discover_codex_rollouts(cfg: AppConfig, range_: DateRange | None = None) -> list[Path]:
     pcfg = cfg.providers.get("codex")
     if not pcfg or not pcfg.enabled:
         return []
@@ -359,7 +380,10 @@ def discover_codex_rollouts(cfg: AppConfig) -> list[Path]:
     out: list[Path] = []
     for root in candidates:
         if root.exists():
-            out.extend(sorted(root.glob("**/rollout-*.jsonl")))
+            out.extend(
+                p for p in sorted(root.glob("**/rollout-*.jsonl"))
+                if _modified_since_range_start(p, cfg, range_)
+            )
     return out
 
 

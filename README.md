@@ -71,7 +71,8 @@ the strongest model. TokenCounter classifies each session into a task category
 and tells you which categories are over-served.
 
 ```bash
-# Classify Claude + Codex sessions (heuristic, no API calls).
+# Classify Claude + Codex sessions (heuristic, no API calls). --month skips
+# transcripts last modified before that month; omit it to classify everything.
 tokencounter classify --month 2026-04
 
 # By-task breakdown alongside the regular report.
@@ -143,6 +144,8 @@ One record per line with `timestamp`, `model`, and `usageMetadata` shaped like t
 ## Privacy
 
 Default posture: local-only, no raw prompts/code stored, home-dir redaction in displayed paths, log files read-only. See `privacy:` in the generated config.
+
+During `tokencounter classify`, user-message text is read into memory for keyword scanning; only set-membership results (`keywords_present`) are persisted, never the text itself.
 
 ## Reconcile against ccusage
 

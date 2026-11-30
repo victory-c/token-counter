@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 import tokenburn
 from tokenburn.models import Confidence, UsageEvent
-from tokenburn.pricing import PricingTable, default_pricing_path, estimate_cost
+from tokenburn.pricing import PriceRow, PricingTable, default_pricing_path, estimate_cost
 
 
 def test_pricing_lookup_picks_latest_effective_row():
@@ -313,3 +313,54 @@ def test_verified_claude_cursor_and_gemini_rates(provider, model, expected):
         row.input_per_million_usd, row.output_per_million_usd,
         row.cache_write_per_million_usd, row.cache_read_per_million_usd,
     ) == expected
+
+
+def _row(provider: str, model: str, *, eff="2025-01-01", inp=1.0, out=1.0):
+    return PriceRow(
+        provider=provider,
+        model=model,
+        effective_date=date.fromisoformat(eff),
+        input_per_million_usd=inp,
+        output_per_million_usd=out,
+        cache_write_per_million_usd=0.0,
+        cache_read_per_million_usd=0.0,
+        source_url="",
+    )
+
+
+def test_prefix_match_requires_a_version_boundary():
+    """A `gpt-4` row must not price `gpt-4o`: same prefix, different model."""
+    table = PricingTable([_row("codex", "gpt-4", inp=10.0, out=10.0)])
+    when = datetime(2026, 4, 15)
+    assert table.match("codex", "gpt-4o", when) is None
+    assert table.match("codex", "gpt-4", when).kind == "exact"
+    assert table.match("codex", "gpt-4-turbo", when).kind == "prefix"
+    assert table.match("codex", "gpt-4.1", when).kind == "prefix"
+
+
+def test_prefix_match_longest_boundary_match_still_wins():
+    table = PricingTable([
+        _row("claude_code", "claude-sonnet-4", inp=3.0, out=15.0),
+        _row("claude_code", "claude-sonnet-4-6", inp=4.0, out=20.0),
+    ])
+    row = table.lookup("claude_code", "claude-sonnet-4-6-thinking-20251029", datetime(2026, 4, 15))
+    assert row is not None
+    assert row.model == "claude-sonnet-4-6"
+
+
+def test_rows_are_keyed_case_insensitively():
+    """A row written as `Claude-Sonnet-5` in pricing.yaml must still match
+    lookups, which are lower-cased; before, it silently never matched."""
+    table = PricingTable([_row("claude_code", "Claude-Sonnet-5", inp=5.0, out=25.0)])
+    found = table.match("claude_code", "claude-sonnet-5", datetime(2026, 4, 15))
+    assert found is not None
+    assert found.kind == "exact"
+    assert found.row.input_per_million_usd == 5.0
+
+
+def test_shipped_table_has_no_model_shadowed_without_a_boundary():
+    """Every model in the shipped table must still price as itself, exactly."""
+    table = PricingTable.load(default_pricing_path())
+    for (provider, model), rows in table._by_key.items():
+        found = table.match(provider, model, datetime.combine(rows[-1].effective_date, datetime.min.time()))
+        assert found is not None and found.kind == "exact", (provider, model)

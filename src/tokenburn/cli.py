@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from datetime import UTC
+from datetime import UTC, date
 from pathlib import Path
 
 import typer
@@ -228,8 +228,7 @@ def _resolve_range(month: str | None, frm: str | None, to: str | None, tz: str) 
     if month:
         return month_range(month, tz)
     if frm and to:
-        from datetime import date as _date
-        return DateRange(start=_date.fromisoformat(frm), end=_date.fromisoformat(to))
+        return DateRange(start=date.fromisoformat(frm), end=date.fromisoformat(to))
     raise typer.BadParameter("Provide either --month YYYY-MM or both --from and --to")
 
 
@@ -347,7 +346,7 @@ def import_cmd(
 
     from .adapters.base import DiscoveredSource
     src = DiscoveredSource(provider=provider, path=path, kind="manual_import", exists=True)
-    rng = DateRange(start=__import__("datetime").date(1970, 1, 1), end=__import__("datetime").date(9999, 12, 31))
+    rng = DateRange(start=date(1970, 1, 1), end=date(9999, 12, 31))
     batch = []
     for ev in adapter.parse(src, rng):
         if pricing is not None:
@@ -576,7 +575,11 @@ def export_month(
 
 @app.command()
 def classify(
-    month: str | None = typer.Option(None, "--month", help="YYYY-MM (informational only — classifier scans all sessions)"),
+    month: str | None = typer.Option(
+        None,
+        "--month",
+        help="YYYY-MM: skip source files last modified before this month (default: scan everything)",
+    ),
     provider: str | None = typer.Option(None, "--provider", help="Limit to one provider (claude_code | codex)"),
     reclassify: bool = typer.Option(False, "--reclassify", help="Overwrite existing classifications"),
     config: Path | None = typer.Option(None, help="Config path"),
@@ -609,7 +612,18 @@ def classify(
                 last["provider"] = prov
             progress.update(last["task"], completed=cur)
 
-        report = classify_range(db, cfg, providers=targets, reclassify=reclassify, progress_cb=cb)
+        def on_error(prov: str, sid: str, exc: Exception) -> None:
+            console.print(f"[red]Could not classify {prov} session {sid}: {exc}[/red]")
+
+        report = classify_range(
+            db,
+            cfg,
+            providers=targets,
+            range_=month_range(month, cfg.timezone) if month else None,
+            reclassify=reclassify,
+            progress_cb=cb,
+            error_cb=on_error,
+        )
 
     summary = Table(title="Classification summary")
     summary.add_column("Provider")
@@ -618,6 +632,8 @@ def classify(
         summary.add_row(prov, str(n))
     if report.skipped_existing:
         summary.add_row("[dim]skipped (already classified)[/dim]", str(report.skipped_existing))
+    if report.failed:
+        summary.add_row("[red]failed[/red]", str(report.failed))
     console.print(summary)
 
     cat_table = Table(title="By task category")
