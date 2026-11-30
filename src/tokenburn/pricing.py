@@ -40,11 +40,24 @@ class PriceMatch:
         return self.kind == "prefix"
 
 
+def _normalize_model(model: str) -> str:
+    return model.lower().split("@")[0].strip()
+
+
+# Characters that may follow a matched prefix. Requiring one means a key only
+# prefix-matches at a version boundary: `gpt-4` can stand in for
+# `gpt-4-turbo-2024` but never for `gpt-4o`, which is a different model.
+_PREFIX_BOUNDARY = "-.@"
+
+
 class PricingTable:
     def __init__(self, rows: list[PriceRow]) -> None:
+        # Keys are normalized the same way lookups are, so a row written as
+        # `Claude-Sonnet-5` in pricing.yaml still prices `claude-sonnet-5`
+        # instead of silently never matching.
         self._by_key: dict[tuple[str, str], list[PriceRow]] = defaultdict(list)
         for r in rows:
-            self._by_key[(r.provider, r.model)].append(r)
+            self._by_key[(r.provider, _normalize_model(r.model))].append(r)
         for k in self._by_key:
             self._by_key[k].sort(key=lambda r: r.effective_date)
 
@@ -106,7 +119,7 @@ class PricingTable:
         return found.row if found else None
 
     def _normalize(self, model: str) -> str:
-        return model.lower().split("@")[0].strip()
+        return _normalize_model(model)
 
     def _best_prefix_match(self, provider: str, model: str) -> list[PriceRow]:
         m = self._normalize(model)
@@ -115,7 +128,11 @@ class PricingTable:
         for (p, mk) in self._by_key:
             if p != provider:
                 continue
-            if m.startswith(mk) and len(mk) > best_len:
+            if not m.startswith(mk):
+                continue
+            if len(mk) < len(m) and m[len(mk)] not in _PREFIX_BOUNDARY:
+                continue
+            if len(mk) > best_len:
                 best_key = (p, mk)
                 best_len = len(mk)
         return self._by_key.get(best_key, []) if best_key else []
