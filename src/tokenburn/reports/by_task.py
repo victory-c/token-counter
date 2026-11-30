@@ -77,7 +77,6 @@ def build_task_summary(
             "task_category": None,
             "tokens": 0,
             "cost": 0.0,
-            "sessions": set(),
             "models": defaultdict(lambda: {"tokens": 0, "provider": None, "cost": 0.0}),
         }
     )
@@ -86,7 +85,6 @@ def build_task_summary(
         bucket["task_category"] = r["task_category"]
         bucket["tokens"] += int(r["tokens"])
         bucket["cost"] += float(r["cost"])
-        bucket["sessions"].add((r["provider"], r["model"]))  # not perfect, see note
         m = bucket["models"][r["model"] or "(unknown)"]
         m["tokens"] += int(r["tokens"])
         m["cost"] += float(r["cost"])
