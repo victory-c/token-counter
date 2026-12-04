@@ -64,6 +64,13 @@ def _zstd_available() -> bool:
     return zstandard is not None or shutil.which("zstd") is not None
 
 
+def _read_errors() -> tuple[type[Exception], ...]:
+    """Errors that mean "this rollout is unreadable", not "the scan is broken"."""
+    if zstandard is not None:
+        return (OSError, zstandard.ZstdError)
+    return (OSError,)
+
+
 @contextmanager
 def _open_rollout(path: Path) -> Iterator[io.TextIOBase]:
     """Open a rollout as text, transparently decompressing ``.zst`` files.
@@ -157,7 +164,7 @@ def _prescan_context(path: Path) -> tuple[str | None, str | None]:
                         cwd = value.strip()
                 if model and cwd:
                     break
-    except OSError:
+    except _read_errors():
         return None, None
     return model, cwd
 
@@ -193,27 +200,35 @@ class CodexAdapter(ProviderAdapter):
         privacy = self.app_config.privacy
 
         # One rollout can exist as .jsonl and .jsonl.zst, in sessions/ or the
-        # sibling archived_sessions/. Read each session once, preferring the
-        # plain copy; ids collapse across copies anyway (see codex_event_id).
+        # sibling archived_sessions/. Read every copy, plain first, and yield
+        # each request once: ids collapse across copies (see codex_event_id),
+        # so a request found in only one copy is still counted.
         roots = [source.path]
         if source.path.name == "sessions":
             roots.append(source.path.parent / "archived_sessions")
-        chosen: dict[str, Path] = {}
+        copies: dict[str, list[Path]] = {}
         for root in roots:
             for path in sorted(root.glob("**/rollout-*.jsonl*")):
                 if path.suffix not in (".jsonl", ".zst") or not path.is_file():
                     continue
                 session_id = path.name.removesuffix(".zst").removesuffix(".jsonl")
-                if session_id not in chosen or chosen[session_id].suffix == ".zst":
-                    chosen[session_id] = path
+                copies.setdefault(session_id, []).append(path)
 
         can_decompress = _zstd_available()
         skipped = 0
-        for session_id, path in sorted(chosen.items()):
-            if path.suffix == ".zst" and not can_decompress:
-                skipped += 1
-                continue
-            yield from self._parse_file(path, session_id, range_, tz, privacy)
+        for session_id, paths in sorted(copies.items()):
+            seen: set[str] = set()
+            for path in sorted(paths, key=lambda p: p.suffix == ".zst"):
+                if path.suffix == ".zst" and not can_decompress:
+                    skipped += 1
+                    continue
+                try:
+                    for event in self._parse_file(path, session_id, range_, tz, privacy):
+                        if event.id not in seen:
+                            seen.add(event.id)
+                            yield event
+                except _read_errors() as exc:
+                    log.warning("codex: could not read %s: %s", path.name, exc)
         if skipped:
             log.warning(
                 "codex: skipped %d compressed rollout(s); install zstd or the "
@@ -228,6 +243,7 @@ class CodexAdapter(ProviderAdapter):
         # before the record that declares them. See _prescan_context.
         current_model, current_cwd = _prescan_context(path)
         prev_usage = {field: 0 for field in _USAGE_FIELDS}
+        prev_cumulative: dict | None = None
         with _open_rollout(path) as fh:
             for raw_line in fh:
                 line = raw_line.strip()
@@ -260,6 +276,13 @@ class CodexAdapter(ProviderAdapter):
                 last = info.get("last_token_usage")
                 cumulative = info.get("total_token_usage") or {}
                 cumulative_usage = _usage_counts(cumulative)
+                # Codex often re-emits the previous token_count verbatim (same
+                # last *and* cumulative usage). An unchanged cumulative means no
+                # new request happened, so counting it would double count.
+                if cumulative:
+                    if cumulative_usage == prev_cumulative:
+                        continue
+                    prev_cumulative = cumulative_usage
 
                 if last:
                     delta = last

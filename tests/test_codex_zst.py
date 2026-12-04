@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import subprocess
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -139,3 +141,79 @@ def test_open_db_rekeys_legacy_codex_rows(tmp_path, tmp_app_config):
     # A rescan now upserts onto the same rows instead of adding new ones.
     upsert_events(db, events)
     assert db.execute("SELECT count(*) FROM usage_events").fetchone()[0] == len(events)
+
+
+def _token_count(ts: str, last: dict, total: dict) -> str:
+    info = {"last_token_usage": last, "total_token_usage": total}
+    rec = {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": info}}
+    return json.dumps(rec) + "\n"
+
+
+def _usage(inp: int, cached: int, out: int) -> dict:
+    return {
+        "input_tokens": inp,
+        "cached_input_tokens": cached,
+        "output_tokens": out,
+        "reasoning_output_tokens": 0,
+        "total_tokens": inp + out,
+    }
+
+
+def test_repeated_token_count_with_unchanged_cumulative_is_not_a_new_request(
+    tmp_path, tmp_app_config
+):
+    cfg, _ = tmp_app_config
+    day = tmp_path / "sessions" / "2026" / "04" / "15"
+    day.mkdir(parents=True)
+    first, second = _usage(100, 40, 10), _usage(200, 150, 20)
+    after_first = _usage(100, 40, 10)
+    after_second = _usage(300, 190, 30)
+    (day / NAME).write_text(
+        _token_count("2026-04-15T10:01:00Z", first, after_first)
+        # Codex re-emits the same report later: same last AND same cumulative.
+        + _token_count("2026-04-15T10:01:05Z", first, after_first)
+        + _token_count("2026-04-15T10:02:00Z", second, after_second)
+        + _token_count("2026-04-15T10:02:09Z", second, after_second)
+    )
+    events = _parse(cfg, tmp_path / "sessions")
+    assert [e.total_tokens for e in events] == [110, 220]
+
+
+@needs_zstd
+def test_request_found_in_only_one_copy_is_still_counted(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    day = tmp_path / "sessions" / "2026" / "04" / "15"
+    day.mkdir(parents=True)
+    a, b = _usage(100, 40, 10), _usage(200, 150, 20)
+    line_a = _token_count("2026-04-15T10:01:00Z", a, a)
+    line_b = _token_count("2026-04-15T10:02:00Z", b, _usage(300, 190, 30))
+    # The plain copy stopped early; the compressed copy has the full session.
+    (day / NAME).write_text(line_a)
+    _compress((line_a + line_b).encode(), day / (NAME + ".zst"))
+    events = _parse(cfg, tmp_path / "sessions")
+    assert [e.total_tokens for e in events] == [110, 220]
+    assert events[0].source_path == str(day / NAME)
+
+
+def test_unreadable_compressed_rollout_is_skipped_not_fatal(
+    tmp_path, tmp_app_config, monkeypatch, caplog
+):
+    class FakeZstdError(Exception):
+        pass
+
+    class FakeDecompressor:
+        def stream_reader(self, _raw):
+            raise FakeZstdError("corrupt frame")
+
+    fake = SimpleNamespace(ZstdError=FakeZstdError, ZstdDecompressor=FakeDecompressor)
+    monkeypatch.setattr(codex, "zstandard", fake)
+    cfg, _ = tmp_app_config
+    sessions = _write_forked_rollout(tmp_path / "sessions")
+    archived = tmp_path / "archived_sessions"
+    archived.mkdir()
+    (archived / "rollout-2026-04-16T08-00-00-other.jsonl.zst").write_bytes(b"garbage")
+
+    with caplog.at_level(logging.WARNING, logger=codex.__name__):
+        events = _parse(cfg, sessions)
+    assert len(events) == 2  # the plain rollout still parses
+    assert "could not read rollout-2026-04-16T08-00-00-other.jsonl.zst" in caplog.text
