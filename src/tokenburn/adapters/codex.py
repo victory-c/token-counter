@@ -95,13 +95,21 @@ def _open_rollout(path: Path) -> Iterator[io.TextIOBase]:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
+    stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
+    finished = False
     try:
-        yield io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
+        yield stream
+        # A truncated or corrupt file still streams what it can, so only the
+        # exit status tells it apart. Readers that stop early (the prescan)
+        # are not at EOF and get zstd killed; its exit status means nothing.
+        finished = stream.read(1) == ""
     finally:
-        if proc.poll() is None:
+        if not finished and proc.poll() is None:
             proc.kill()
         proc.wait()
-        proc.stdout.close()
+        stream.close()
+    if finished and proc.returncode != 0:
+        raise OSError(f"zstd exited with status {proc.returncode}")
 
 
 def codex_event_id(
@@ -244,8 +252,9 @@ class CodexAdapter(ProviderAdapter):
         current_model, current_cwd = _prescan_context(path)
         prev_usage = {field: 0 for field in _USAGE_FIELDS}
         prev_cumulative: dict | None = None
+        replay_end = 0
         with _open_rollout(path) as fh:
-            for raw_line in fh:
+            for index, raw_line in enumerate(fh):
                 line = raw_line.strip()
                 if not line:
                     continue
@@ -267,6 +276,17 @@ class CodexAdapter(ProviderAdapter):
                 cwd = payload.get("cwd")
                 if isinstance(cwd, str) and cwd.strip():
                     current_cwd = cwd.strip()
+
+                # A forked subagent's rollout starts by replaying the parent
+                # thread's history, token_count reports included, up to
+                # subagent_history_start_ordinal. Those requests belong to the
+                # parent session, and Codex rewrites their timestamps when it
+                # compresses the file, so counting them double counts and
+                # their ids drift between copies. Only track their totals.
+                if rtype == "session_meta" and payload.get("forked_from_id"):
+                    start = payload.get("subagent_history_start_ordinal")
+                    if isinstance(start, int):
+                        replay_end = start
 
                 if rtype != "event_msg":
                     continue
@@ -306,6 +326,9 @@ class CodexAdapter(ProviderAdapter):
                         for field in _USAGE_FIELDS
                     }
 
+                ordinal = rec.get("ordinal")
+                if (ordinal if isinstance(ordinal, int) else index) < replay_end:
+                    continue
                 ts_raw = rec.get("timestamp")
                 if not ts_raw:
                     continue

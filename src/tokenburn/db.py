@@ -204,6 +204,22 @@ def _rekey_codex_rows(db: sqlite_utils.Database) -> None:
             db.execute("UPDATE OR REPLACE usage_events SET id = ? WHERE id = ?", (new_id, old_id))
 
 
+_CODEX_REKEY = "codex_content_ids"
+
+
+def _rekey_codex_rows_once(db: sqlite_utils.Database) -> None:
+    """Run _rekey_codex_rows the first time Codex events are written.
+
+    Done at write time rather than in open_db, so merely opening the ledger
+    never rewrites it; tracked in its own table, not PRAGMA user_version.
+    """
+    db.execute("CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY)")
+    done = db.execute("SELECT 1 FROM applied_migrations WHERE name = ?", (_CODEX_REKEY,))
+    if done.fetchone() is None:
+        _rekey_codex_rows(db)
+        db.execute("INSERT INTO applied_migrations (name) VALUES (?)", (_CODEX_REKEY,))
+
+
 def open_db(path: Path) -> sqlite_utils.Database:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite_utils.Database(str(path))
@@ -227,10 +243,6 @@ def open_db(path: Path) -> sqlite_utils.Database:
     # 4. Indexes — safe now that all expected columns exist.
     for ddl in INDEXES:
         db.execute(ddl)
-    # 5. One-off data migrations, tracked in PRAGMA user_version.
-    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
-        _rekey_codex_rows(db)
-        db.execute("PRAGMA user_version = 1")
     db.conn.commit()
     return db
 
@@ -244,6 +256,8 @@ def upsert_event(db: sqlite_utils.Database, event: UsageEvent) -> None:
 def upsert_events(db: sqlite_utils.Database, events: list[UsageEvent]) -> int:
     if not events:
         return 0
+    if any(e.provider == "codex" for e in events):
+        _rekey_codex_rows_once(db)
     rows = []
     for e in events:
         row = e.to_row()

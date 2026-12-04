@@ -118,29 +118,39 @@ def test_compressed_rollouts_are_skipped_without_a_decoder(
     assert "skipped 1 compressed rollout" in caplog.text
 
 
-def test_open_db_rekeys_legacy_codex_rows(tmp_path, tmp_app_config):
+def test_first_codex_upsert_rekeys_legacy_rows(tmp_path, tmp_app_config):
     from dataclasses import replace
 
-    from tokenburn.db import open_db, upsert_events
+    from tokenburn.db import _rekey_codex_rows_once, open_db, upsert_events
 
     cfg, _ = tmp_app_config
     events = _parse(cfg, _write_forked_rollout(tmp_path / "sessions"))
     db_path = tmp_path / "ledger.sqlite"
     db = open_db(db_path)
+    _rekey_codex_rows_once(db)  # nothing to re-key on a fresh ledger
+    db.execute("DELETE FROM applied_migrations")
     legacy = [replace(e, id=f"line-{i}") for i, e in enumerate(events)]
-    upsert_events(db, legacy)
     # The same request ingested twice under two line ids collapses to one row.
-    upsert_events(db, [replace(legacy[0], id="line-dup")])
-    db.execute("PRAGMA user_version = 0")
+    legacy.append(replace(legacy[0], id="line-dup"))
+    db["usage_events"].insert_all(
+        [{**e.to_row(), "raw_available": 0} for e in legacy], pk="id", replace=True
+    )
     db.conn.commit()
     db.conn.close()
 
+    def ids(db):
+        return sorted(r[0] for r in db.execute("SELECT id FROM usage_events").fetchall())
+
+    # Opening the ledger (e.g. for a read-only report) leaves it untouched.
     db = open_db(db_path)
-    ids = sorted(r[0] for r in db.execute("SELECT id FROM usage_events").fetchall())
-    assert ids == sorted(e.id for e in events)
-    # A rescan now upserts onto the same rows instead of adding new ones.
+    assert ids(db) == sorted(e.id for e in legacy)
+
+    # The first Codex write re-keys, so the rescan lands on the same rows.
     upsert_events(db, events)
-    assert db.execute("SELECT count(*) FROM usage_events").fetchone()[0] == len(events)
+    assert ids(db) == sorted(e.id for e in events)
+    db.execute("UPDATE usage_events SET id = 'line-later' WHERE id = ?", (events[0].id,))
+    upsert_events(db, events)  # runs once: later rows are not re-keyed again
+    assert len(ids(db)) == len(events) + 1
 
 
 def _token_count(ts: str, last: dict, total: dict) -> str:
@@ -217,3 +227,99 @@ def test_unreadable_compressed_rollout_is_skipped_not_fatal(
         events = _parse(cfg, sessions)
     assert len(events) == 2  # the plain rollout still parses
     assert "could not read rollout-2026-04-16T08-00-00-other.jsonl.zst" in caplog.text
+
+
+def _ordinal_rollout(path: Path, meta: dict, records: list[tuple[str, dict, dict]]) -> None:
+    """A rollout whose records carry Codex's `ordinal` field."""
+    lines = [{"timestamp": "2026-04-15T10:00:00Z", "type": "session_meta", "payload": meta}]
+    for ts, last, total in records:
+        info = {"last_token_usage": last, "total_token_usage": total}
+        lines.append(
+            {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": info}}
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(json.dumps({**rec, "ordinal": i}) + "\n" for i, rec in enumerate(lines))
+    )
+
+
+@pytest.mark.parametrize("forked", [True, False])
+def test_forked_subagent_does_not_count_replayed_parent_history(tmp_path, tmp_app_config, forked):
+    cfg, _ = tmp_app_config
+    meta = {"id": "child-1", "subagent_history_start_ordinal": 3}
+    if forked:
+        meta["forked_from_id"] = "parent-1"
+    parent_a, parent_b = _usage(100, 40, 10), _usage(200, 150, 20)
+    own = _usage(400, 300, 40)
+    _ordinal_rollout(
+        tmp_path / "sessions" / "2026" / "04" / "15" / NAME,
+        meta,
+        [
+            # Ordinals 1-2: the parent's requests, replayed when the child forked.
+            ("2026-04-15T10:00:00.001Z", parent_a, parent_a),
+            ("2026-04-15T10:00:00.002Z", parent_b, _usage(300, 190, 30)),
+            # Ordinal 3 on: the child's own request.
+            ("2026-04-15T10:05:00Z", own, _usage(700, 490, 70)),
+        ],
+    )
+    totals = [e.total_tokens for e in _parse(cfg, tmp_path / "sessions")]
+    # Without forked_from_id the ordinal marks no replay: everything is the child's.
+    assert totals == ([440] if forked else [110, 220, 440])
+
+
+@needs_zstd
+def test_compressed_fork_with_rewritten_timestamps_keeps_its_ids(tmp_path, tmp_app_config):
+    # Codex can rewrite every timestamp in a forked rollout to the session
+    # start when it compresses it. The replayed records are skipped and the
+    # child's own records keep theirs, so the copies still agree.
+    cfg, _ = tmp_app_config
+    meta = {"id": "child-1", "forked_from_id": "parent-1", "subagent_history_start_ordinal": 2}
+    a, b = _usage(100, 40, 10), _usage(200, 150, 20)
+    day = tmp_path / "sessions" / "2026" / "04" / "15"
+    _ordinal_rollout(
+        day / NAME,
+        meta,
+        [
+            ("2026-04-15T10:00:00.004Z", a, a),
+            ("2026-04-15T10:05:00Z", b, _usage(300, 190, 30)),
+        ],
+    )
+    baseline = _parse(cfg, tmp_path / "sessions")
+    assert [e.total_tokens for e in baseline] == [220]
+
+    plain = day / NAME
+    rewritten = plain.read_text().replace("2026-04-15T10:00:00.004Z", "2026-04-15T10:00:00Z")
+    plain.unlink()
+    _compress(rewritten.encode(), tmp_path / "archived_sessions" / (NAME + ".zst"))
+    assert _key(_parse(cfg, tmp_path / "sessions")) == _key(baseline)
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs the zstd CLI")
+@pytest.mark.parametrize("damage", ["truncated", "not_zstd"])
+def test_zstd_cli_failure_is_reported(tmp_path, tmp_app_config, monkeypatch, caplog, damage):
+    monkeypatch.setattr(codex, "zstandard", None)  # force the CLI fallback
+    cfg, _ = tmp_app_config
+    day = tmp_path / "sessions" / "2026" / "04" / "15"
+    day.mkdir(parents=True)
+    usage = _usage(100, 40, 10)
+    data = "".join(
+        _token_count(f"2026-04-15T10:{m:02d}:00Z", usage, _usage(100 * m, 40 * m, 10 * m))
+        for m in range(1, 60)
+    ).encode()
+    dest = day / (NAME + ".zst")
+    _compress(data, dest)
+    blob = dest.read_bytes()
+    dest.write_bytes(blob[: len(blob) // 2] if damage == "truncated" else data[:200])
+
+    with caplog.at_level(logging.WARNING, logger=codex.__name__):
+        _parse(cfg, tmp_path / "sessions")
+    assert f"could not read {NAME}.zst" in caplog.text
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs the zstd CLI")
+def test_zstd_cli_reader_stopping_early_is_not_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "zstandard", None)
+    dest = tmp_path / "big.jsonl.zst"
+    _compress(b"{}\n" * 500_000, dest)
+    with codex._open_rollout(dest) as fh:
+        assert fh.readline() == "{}\n"  # stop here, like the prescan does
