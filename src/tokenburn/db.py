@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import sqlite_utils
@@ -180,6 +181,45 @@ def _migrate_table_columns(
                 raise
 
 
+def _rekey_codex_rows(db: sqlite_utils.Database) -> None:
+    """Move Codex rows from line-number ids to content ids (codex_event_id).
+
+    Codex rewrites rollouts when it compresses or archives them, so ids
+    keyed on line numbers changed and a rescan would count those requests
+    twice. Every input of the new id is a column, so rows are re-keyed in
+    place; rows that now share an id were duplicate reports and collapse.
+    """
+    from .adapters.codex import codex_event_id
+
+    rows = db.execute(
+        "SELECT id, session_id, timestamp_start, cache_read_tokens, output_tokens, "
+        "reasoning_tokens, total_tokens FROM usage_events "
+        "WHERE provider = 'codex' AND source_parser = 'codex_native_jsonl'"
+    ).fetchall()
+    for old_id, session_id, ts, *counts in rows:
+        new_id = codex_event_id(
+            session_id, datetime.fromisoformat(ts), *(int(n or 0) for n in counts)
+        )
+        if new_id != old_id:
+            db.execute("UPDATE OR REPLACE usage_events SET id = ? WHERE id = ?", (new_id, old_id))
+
+
+_CODEX_REKEY = "codex_content_ids"
+
+
+def _rekey_codex_rows_once(db: sqlite_utils.Database) -> None:
+    """Run _rekey_codex_rows the first time Codex events are written.
+
+    Done at write time rather than in open_db, so merely opening the ledger
+    never rewrites it; tracked in its own table, not PRAGMA user_version.
+    """
+    db.execute("CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY)")
+    done = db.execute("SELECT 1 FROM applied_migrations WHERE name = ?", (_CODEX_REKEY,))
+    if done.fetchone() is None:
+        _rekey_codex_rows(db)
+        db.execute("INSERT INTO applied_migrations (name) VALUES (?)", (_CODEX_REKEY,))
+
+
 def open_db(path: Path) -> sqlite_utils.Database:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite_utils.Database(str(path))
@@ -216,6 +256,8 @@ def upsert_event(db: sqlite_utils.Database, event: UsageEvent) -> None:
 def upsert_events(db: sqlite_utils.Database, events: list[UsageEvent]) -> int:
     if not events:
         return 0
+    if any(e.provider == "codex" for e in events):
+        _rekey_codex_rows_once(db)
     rows = []
     for e in events:
         row = e.to_row()
