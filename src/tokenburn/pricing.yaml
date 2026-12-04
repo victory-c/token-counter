@@ -352,33 +352,35 @@ prices:
     cache_read_per_million_usd: 0.0
     source_url: https://www.cursor.com/pricing
 
-  # Cursor-routed Anthropic Opus variants → Opus list price
+  # Cursor-routed Anthropic Opus variants → Opus list price. Opus 4.5 and
+  # later list at $5/$25 on Claude's pricing page (checked 2026-12-04); the
+  # $15/$75 these rows used to carry is the Opus 4/4.1 rate.
   - provider: cursor
     model: claude-4.5-opus-high-thinking
     effective_date: 2025-10-15
-    input_per_million_usd: 15.00
-    output_per_million_usd: 75.00
-    cache_write_per_million_usd: 18.75
-    cache_read_per_million_usd: 1.50
-    source_url: https://www.anthropic.com/pricing
+    input_per_million_usd: 5.00
+    output_per_million_usd: 25.00
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.50
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
 
   - provider: cursor
     model: claude-4.6-opus-high-thinking
     effective_date: 2025-10-15
-    input_per_million_usd: 15.00
-    output_per_million_usd: 75.00
-    cache_write_per_million_usd: 18.75
-    cache_read_per_million_usd: 1.50
-    source_url: https://www.anthropic.com/pricing
+    input_per_million_usd: 5.00
+    output_per_million_usd: 25.00
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.50
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
 
   - provider: cursor
     model: claude-opus-4-7-thinking-xhigh
     effective_date: 2026-01-15
-    input_per_million_usd: 15.00
-    output_per_million_usd: 75.00
-    cache_write_per_million_usd: 18.75
-    cache_read_per_million_usd: 1.50
-    source_url: https://www.anthropic.com/pricing
+    input_per_million_usd: 5.00
+    output_per_million_usd: 25.00
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.50
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
 
   # Cursor-routed Anthropic Sonnet → Sonnet list price
   - provider: cursor
@@ -962,3 +964,133 @@ prices:
     cache_write_per_million_usd: 1.5
     cache_read_per_million_usd: 0.15
     source_url: https://ai.google.dev/gemini-api/docs/pricing
+
+  # ---------------- Verified 2026-12-04 ----------------
+  # Models first seen in usage logs after the 2026-10-20 review. Standard tier,
+  # short context; cache_write is OpenAI's 30-minute write rate. effective_date
+  # sits before the first logged use: no earlier or different list price is
+  # published for these models. Gemini 4 Hydrogen supports implicit cache reads
+  # only (no cache writes), like Argon.
+  # Not added: codex-auto-review and composer-2-fast (underlying model not
+  # disclosed); gemini-3-pro-preview (no longer on Google's pricing page).
+
+  - provider: codex
+    model: gpt-6.2-astra
+    effective_date: 2026-11-01
+    input_per_million_usd: 8.0
+    output_per_million_usd: 40.0
+    cache_write_per_million_usd: 10.0
+    cache_read_per_million_usd: 0.4
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: codex
+    model: gpt-6.2-sol
+    effective_date: 2026-11-01
+    input_per_million_usd: 2.0
+    output_per_million_usd: 10.0
+    cache_write_per_million_usd: 2.5
+    cache_read_per_million_usd: 0.1
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: codex
+    model: gpt-6.1-terra
+    effective_date: 2026-11-01
+    input_per_million_usd: 1.0
+    output_per_million_usd: 5.0
+    cache_write_per_million_usd: 1.25
+    cache_read_per_million_usd: 0.05
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: cursor
+    model: gpt-6.2-astra
+    effective_date: 2026-11-01
+    input_per_million_usd: 8.0
+    output_per_million_usd: 40.0
+    cache_write_per_million_usd: 10.0
+    cache_read_per_million_usd: 0.4
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: cursor
+    model: gpt-6.2-sol
+    effective_date: 2026-11-01
+    input_per_million_usd: 2.0
+    output_per_million_usd: 10.0
+    cache_write_per_million_usd: 2.5
+    cache_read_per_million_usd: 0.1
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: cursor
+    model: gpt-6.1-terra
+    effective_date: 2026-11-01
+    input_per_million_usd: 1.0
+    output_per_million_usd: 5.0
+    cache_write_per_million_usd: 1.25
+    cache_read_per_million_usd: 0.05
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: claude_code
+    model: gpt-6.2-astra
+    effective_date: 2026-11-01
+    input_per_million_usd: 8.0
+    output_per_million_usd: 40.0
+    cache_write_per_million_usd: 10.0
+    cache_read_per_million_usd: 0.4
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: claude_code
+    model: gpt-6.2-sol
+    effective_date: 2026-11-01
+    input_per_million_usd: 2.0
+    output_per_million_usd: 10.0
+    cache_write_per_million_usd: 2.5
+    cache_read_per_million_usd: 0.1
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: claude_code
+    model: gpt-6.1-terra
+    effective_date: 2026-11-01
+    input_per_million_usd: 1.0
+    output_per_million_usd: 5.0
+    cache_write_per_million_usd: 1.25
+    cache_read_per_million_usd: 0.05
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: gemini
+    model: gemini-4-hydrogen
+    effective_date: 2026-11-01
+    input_per_million_usd: 1.5
+    output_per_million_usd: 7.5
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.075
+    source_url: https://ai.google.dev/gemini-api/docs/pricing
+
+  # Cursor/proxy-routed Opus 4.8 and 4.6 variants seen in May 2026. Claude's
+  # pricing page lists Opus 4.5 through 4.8 at $5/$25 (not the Opus 4/4.1
+  # $15/$75 rate); dates match the claude_code Opus 4.8/4.6 rows.
+
+  - provider: cursor
+    model: claude-opus-4-8-thinking-high
+    effective_date: 2026-05-01
+    input_per_million_usd: 5.0
+    output_per_million_usd: 25.0
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.5
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: cursor
+    model: claude-4.6-opus-max
+    effective_date: 2025-10-15
+    input_per_million_usd: 5.0
+    output_per_million_usd: 25.0
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.5
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: claude_code
+    model: claude-4.6-opus-max
+    effective_date: 2025-10-15
+    input_per_million_usd: 5.0
+    output_per_million_usd: 25.0
+    cache_write_per_million_usd: 6.25
+    cache_read_per_million_usd: 0.5
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
