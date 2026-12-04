@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import sqlite_utils
@@ -180,6 +181,29 @@ def _migrate_table_columns(
                 raise
 
 
+def _rekey_codex_rows(db: sqlite_utils.Database) -> None:
+    """Move Codex rows from line-number ids to content ids (codex_event_id).
+
+    Codex rewrites rollouts when it compresses or archives them, so ids
+    keyed on line numbers changed and a rescan would count those requests
+    twice. Every input of the new id is a column, so rows are re-keyed in
+    place; rows that now share an id were duplicate reports and collapse.
+    """
+    from .adapters.codex import codex_event_id
+
+    rows = db.execute(
+        "SELECT id, session_id, timestamp_start, cache_read_tokens, output_tokens, "
+        "reasoning_tokens, total_tokens FROM usage_events "
+        "WHERE provider = 'codex' AND source_parser = 'codex_native_jsonl'"
+    ).fetchall()
+    for old_id, session_id, ts, *counts in rows:
+        new_id = codex_event_id(
+            session_id, datetime.fromisoformat(ts), *(int(n or 0) for n in counts)
+        )
+        if new_id != old_id:
+            db.execute("UPDATE OR REPLACE usage_events SET id = ? WHERE id = ?", (new_id, old_id))
+
+
 def open_db(path: Path) -> sqlite_utils.Database:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite_utils.Database(str(path))
@@ -203,6 +227,10 @@ def open_db(path: Path) -> sqlite_utils.Database:
     # 4. Indexes — safe now that all expected columns exist.
     for ddl in INDEXES:
         db.execute(ddl)
+    # 5. One-off data migrations, tracked in PRAGMA user_version.
+    if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+        _rekey_codex_rows(db)
+        db.execute("PRAGMA user_version = 1")
     db.conn.commit()
     return db
 

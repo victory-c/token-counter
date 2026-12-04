@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
+import logging
+import shutil
+import subprocess
 from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from ..models import Confidence, DateRange, UsageEvent
@@ -10,6 +16,13 @@ from ..util.dates import local_date, parse_iso
 from ..util.hashing import event_id
 from ..util.paths import resolve_log_dirs
 from .base import DiscoveredSource, ProviderAdapter
+
+try:  # optional; the zstd CLI is the fallback
+    import zstandard
+except ImportError:  # pragma: no cover - depends on the environment
+    zstandard = None
+
+log = logging.getLogger(__name__)
 
 _USAGE_FIELDS = (
     "input_tokens",
@@ -47,6 +60,65 @@ def _record_model(payload: dict) -> str | None:
     return None
 
 
+def _zstd_available() -> bool:
+    return zstandard is not None or shutil.which("zstd") is not None
+
+
+@contextmanager
+def _open_rollout(path: Path) -> Iterator[io.TextIOBase]:
+    """Open a rollout as text, transparently decompressing ``.zst`` files.
+
+    Codex compresses finished rollouts (and moves some to archived_sessions/).
+    Uses the ``zstandard`` module when importable, else streams ``zstd -dc``.
+    """
+    if path.suffix != ".zst":
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            yield fh
+        return
+    if zstandard is not None:
+        with path.open("rb") as raw:
+            reader = zstandard.ZstdDecompressor().stream_reader(raw)
+            yield io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+        return
+    binary = shutil.which("zstd")
+    if binary is None:
+        raise OSError("no zstd decoder available")
+    proc = subprocess.Popen(
+        [binary, "-dc", "--", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        yield io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def codex_event_id(
+    session_id: str,
+    timestamp: datetime,
+    cache_read_tokens: int,
+    output_tokens: int,
+    reasoning_tokens: int,
+    total_tokens: int,
+) -> str:
+    """Id of one Codex request, from what the request *is*, not where it sits.
+
+    Codex rewrites rollouts when it compresses them to ``.jsonl.zst`` or
+    archives them, dropping non-usage records, so line numbers shift (on real
+    data about half the already-ingested requests moved). Keying on session,
+    time and the request's usage keeps an id stable across plain, compressed
+    and archived copies. Uncached input is left out: it is implied by the
+    other counts, and older ledger rows stored it with cached input included,
+    so leaving it out lets ids of existing rows be recomputed from the DB.
+    """
+    counts = (cache_read_tokens, output_tokens, reasoning_tokens, total_tokens)
+    return event_id("codex", session_id, timestamp.isoformat(), *map(str, counts))
+
+
 def _prescan_context(path: Path) -> tuple[str | None, str | None]:
     """Find the thread's model and cwd before attributing any usage.
 
@@ -65,7 +137,7 @@ def _prescan_context(path: Path) -> tuple[str | None, str | None]:
     model: str | None = None
     cwd: str | None = None
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with _open_rollout(path) as fh:
             for raw_line in fh:
                 line = raw_line.strip()
                 if not line:
@@ -120,18 +192,44 @@ class CodexAdapter(ProviderAdapter):
         tz = self.app_config.timezone
         privacy = self.app_config.privacy
 
-        for jsonl_path in sorted(source.path.glob("**/rollout-*.jsonl")):
-            yield from self._parse_file(jsonl_path, range_, tz, privacy)
+        # One rollout can exist as .jsonl and .jsonl.zst, in sessions/ or the
+        # sibling archived_sessions/. Read each session once, preferring the
+        # plain copy; ids collapse across copies anyway (see codex_event_id).
+        roots = [source.path]
+        if source.path.name == "sessions":
+            roots.append(source.path.parent / "archived_sessions")
+        chosen: dict[str, Path] = {}
+        for root in roots:
+            for path in sorted(root.glob("**/rollout-*.jsonl*")):
+                if path.suffix not in (".jsonl", ".zst") or not path.is_file():
+                    continue
+                session_id = path.name.removesuffix(".zst").removesuffix(".jsonl")
+                if session_id not in chosen or chosen[session_id].suffix == ".zst":
+                    chosen[session_id] = path
 
-    def _parse_file(self, path: Path, range_: DateRange, tz: str, privacy) -> Iterator[UsageEvent]:
+        can_decompress = _zstd_available()
+        skipped = 0
+        for session_id, path in sorted(chosen.items()):
+            if path.suffix == ".zst" and not can_decompress:
+                skipped += 1
+                continue
+            yield from self._parse_file(path, session_id, range_, tz, privacy)
+        if skipped:
+            log.warning(
+                "codex: skipped %d compressed rollout(s); install zstd or the "
+                "zstandard package to read them",
+                skipped,
+            )
+
+    def _parse_file(
+        self, path: Path, session_id: str, range_: DateRange, tz: str, privacy
+    ) -> Iterator[UsageEvent]:
         # Resolve the thread's model/cwd up front; usage can be reported long
         # before the record that declares them. See _prescan_context.
         current_model, current_cwd = _prescan_context(path)
         prev_usage = {field: 0 for field in _USAGE_FIELDS}
-        line_no = 0
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with _open_rollout(path) as fh:
             for raw_line in fh:
-                line_no += 1
                 line = raw_line.strip()
                 if not line:
                     continue
@@ -207,11 +305,11 @@ class CodexAdapter(ProviderAdapter):
                 project, project_hash = project_identity(current_cwd, privacy)
 
                 yield UsageEvent(
-                    id=event_id("codex", str(path), str(line_no), ts_raw),
+                    id=codex_event_id(session_id, ts, cached, output_tokens, reasoning, total),
                     provider=self.id,
                     tool="codex_cli",
                     model=current_model,
-                    session_id=path.stem,
+                    session_id=session_id,
                     project_path=project,
                     project_hash=project_hash,
                     timestamp_start=ts,
