@@ -105,6 +105,28 @@ providers:
     source: local_or_imported_logs
     import_dir: ~/.tokenburn/imports/gemini
 
+  # Local-only tools. Each reads its default location when paths is empty
+  # and is a no-op when the tool was never installed.
+  cline:
+    enabled: true
+    source: local_json        # ~/.cline/data/sessions (native sessions only)
+
+  qwen:
+    enabled: true
+    source: local_jsonl       # ~/.qwen/usage
+
+  copilot:
+    enabled: true
+    source: local_jsonl       # VS Code-family chatSessions op-logs
+
+  continue:
+    enabled: true
+    source: local_jsonl       # ~/.continue/dev_data
+
+  opencode:
+    enabled: true
+    source: local_sqlite      # ~/.local/share/opencode/opencode.db
+
 pricing:
   mode: api_equivalent
   currency: USD
@@ -160,6 +182,14 @@ def load_config(path: Path | None = None) -> AppConfig:
         )
     with cfg_path.open() as f:
         raw = yaml.safe_load(f)
+    # Configs written before a provider existed don't list it. Fill in the
+    # template's entry so new local adapters work without re-running init;
+    # an entry the user wrote (including enabled: false) always wins.
+    defaults = yaml.safe_load(DEFAULT_CONFIG_TEMPLATE)["providers"]
+    providers = raw.setdefault("providers", {}) if isinstance(raw, dict) else None
+    if isinstance(providers, dict):
+        for name, entry in defaults.items():
+            providers.setdefault(name, entry)
     return AppConfig.model_validate(raw)
 
 

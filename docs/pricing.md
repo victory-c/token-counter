@@ -21,6 +21,14 @@ charges, included credits, or a vendor invoice.
   Composer 2.5 standard and Fast rates. Unlike older opaque Composer entries,
   Composer 2.5 has published token rates and must not inherit a zero-cost row.
 
+- [Z.ai pricing](https://docs.z.ai/guides/overview/pricing): GLM-4.6V (Cline).
+- [Alibaba Cloud Model Studio pricing](https://www.alibabacloud.com/help/en/model-studio/model-pricing)
+  and [context cache](https://www.alibabacloud.com/help/en/model-studio/context-cache):
+  Qwen Code's qwen3.7-max, qwen3.7-plus and glm-5.1, at International (Singapore)
+  USD rates. deepseek-v4-pro stays unpriced because its cache-hit rate is only
+  shown in the console.
+- Continue ran self-hosted models, priced at zero.
+
 ## Dates and limitations
 
 Lookup uses the latest row on or before the usage event's date. The October 20

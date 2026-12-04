@@ -1094,3 +1094,101 @@ prices:
     cache_write_per_million_usd: 6.25
     cache_read_per_million_usd: 0.5
     source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  # ---------------- New local providers (verified 2026-12-04) ----------------
+  # Cline: OpenAI rows mirror the codex rows (same dates). GLM-4.6V is Z.ai's
+  # standard rate; Cline's zhipuai provider was first used 2026-10-16 and no
+  # other price is published.
+
+  - provider: cline
+    model: gpt-6.1-sol
+    effective_date: 2026-10-20
+    input_per_million_usd: 2.0
+    output_per_million_usd: 10.0
+    cache_write_per_million_usd: 2.5
+    cache_read_per_million_usd: 0.1
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  - provider: cline
+    model: glm-4.6v
+    effective_date: 2026-10-01
+    input_per_million_usd: 0.3
+    output_per_million_usd: 0.9
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.05
+    source_url: https://docs.z.ai/guides/overview/pricing
+
+  # Qwen Code called DashScope's China (Beijing) endpoint, which bills in CNY.
+  # These are the International (Singapore) USD list rates for the same model
+  # ids, short-context tier. Cache reads use Alibaba's implicit-cache ratio
+  # (20% of input; 18.57% for glm-5.1 in Singapore, per the context-cache
+  # page). deepseek-v4-pro is left unpriced: its cache-hit rate is published
+  # only in the Model Studio console.
+
+  - provider: qwen
+    model: qwen3.7-max
+    effective_date: 2026-08-01
+    input_per_million_usd: 2.5
+    output_per_million_usd: 7.5
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.5
+    source_url: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+
+  - provider: qwen
+    model: qwen3.7-plus
+    effective_date: 2026-08-01
+    input_per_million_usd: 0.4
+    output_per_million_usd: 1.6
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.08
+    source_url: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+
+  - provider: qwen
+    model: glm-5.1
+    effective_date: 2026-08-01
+    input_per_million_usd: 1.4
+    output_per_million_usd: 4.4
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.26
+    source_url: https://www.alibabacloud.com/help/en/model-studio/model-pricing
+
+  # GitHub Copilot Chat: API-equivalent rates for the routed models. Copilot
+  # records no cache split, so only input/output rates apply.
+
+  - provider: copilot
+    model: claude-haiku-4.5
+    effective_date: 2025-10-01
+    input_per_million_usd: 1.0
+    output_per_million_usd: 5.0
+    cache_write_per_million_usd: 1.25
+    cache_read_per_million_usd: 0.1
+    source_url: https://platform.claude.com/docs/en/about-claude/pricing
+
+  - provider: copilot
+    model: gpt-5.6-luna
+    effective_date: 2026-10-20
+    input_per_million_usd: 0.2
+    output_per_million_usd: 1.2
+    cache_write_per_million_usd: 0.25
+    cache_read_per_million_usd: 0.02
+    source_url: https://developers.openai.com/api/docs/pricing
+
+  # Continue ran self-hosted Qwen coder models (vLLM / Ollama): no API charge.
+
+  - provider: continue
+    model: qwen-coder-32b
+    effective_date: 2024-01-01
+    input_per_million_usd: 0.0
+    output_per_million_usd: 0.0
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.0
+    source_url: https://docs.continue.dev
+
+  - provider: continue
+    model: qwen2.5-coder:32b
+    effective_date: 2024-01-01
+    input_per_million_usd: 0.0
+    output_per_million_usd: 0.0
+    cache_write_per_million_usd: 0.0
+    cache_read_per_million_usd: 0.0
+    source_url: https://docs.continue.dev
