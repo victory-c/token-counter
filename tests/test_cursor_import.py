@@ -127,3 +127,43 @@ def test_cursor_overlapping_exports_share_event_ids(tmp_app_config, tmp_path):
     assert [e.id for e in _parse_dir(cfg, folder)] == [e.id for e in events]
     narrow = _parse_dir(cfg, folder, start=date(2026, 3, 20), end=date(2026, 3, 20))
     assert {e.id for e in narrow} == {e.id for e in events if e.timestamp_start.day == 20}
+
+
+def test_cursor_ids_include_session_and_kind(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    folder = tmp_path / "cursor"
+    folder.mkdir()
+    ts = "2026-03-12T07:30:00.000Z"
+    # Two exports, each holding one row for the same timestamp + model, but
+    # from different cloud-agent sessions / kinds. With a (timestamp, model,
+    # occurrence) key both would be occurrence 0 and collide across files.
+    (folder / "usage-events-2026-03-12.csv").write_text(
+        NEW_HEADER
+        + f"{ts},agent-a,,Included,model-z,No,0,10,0,1,11,Included\n"
+        + f"{ts},,auto-1,Included,model-z,No,0,20,0,2,22,Included\n"
+    )
+    (folder / "usage-events-2026-03-13.csv").write_text(
+        NEW_HEADER
+        + f"{ts},agent-b,,Included,model-z,No,0,30,0,3,33,Included\n"
+        + f"{ts},,,Usage-based,model-z,No,0,40,0,4,44,0.01\n"
+        # Same request as agent-a in the earlier export: must still collapse.
+        + f"{ts},agent-a,,Included,model-z,No,0,10,0,1,11,0.02\n"
+    )
+
+    events = _parse_dir(cfg, folder)
+    assert len(events) == 5
+    merged = {e.id: e for e in events}
+    assert len(merged) == 4
+    assert sum(e.total_tokens for e in merged.values()) == 11 + 22 + 33 + 44
+    assert {e.session_id for e in merged.values()} == {"agent-a", "auto-1", "agent-b", None}
+
+    # Within one file, rows sharing timestamp + model + session + kind are
+    # still told apart by the occurrence counter.
+    dup = tmp_path / "dup"
+    dup.mkdir()
+    (dup / "usage-events-2026-03-14.csv").write_text(
+        NEW_HEADER
+        + f"{ts},agent-a,,Included,model-z,No,0,1,0,1,2,Included\n"
+        + f"{ts},agent-a,,Included,model-z,No,0,2,0,2,4,Included\n"
+    )
+    assert len({e.id for e in _parse_dir(cfg, dup)}) == 2

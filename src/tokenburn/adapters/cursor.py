@@ -115,10 +115,15 @@ class CursorAdapter(ProviderAdapter):
         # same request, and must collapse to one id. Token counts and cost are
         # left out on purpose: an export taken mid-request has partial tokens,
         # and older exports show "Included" where newer ones show a price.
+        # Session id (Cloud Agent / Automation ID) and request kind are part of
+        # the key so rows from different sessions or kinds that share a
+        # timestamp and model never collide; both are stable across exports.
         # The per-file occurrence number keeps genuinely distinct requests with
-        # the same timestamp and model apart. Counted before the range filter
-        # so ids do not depend on the scanned range.
-        key = (ts.isoformat(), raw_model)
+        # the same full key apart. Counted before the range filter so ids do
+        # not depend on the scanned range.
+        session_id = (row.get("session_id") or "").strip()
+        request_kind = (row.get("request_type") or "").strip()
+        key = (ts.isoformat(), raw_model, session_id, request_kind)
         occurrence = seen[key]
         seen[key] += 1
 
@@ -154,7 +159,7 @@ class CursorAdapter(ProviderAdapter):
             tool="cursor",
             model=model,
             model_alias=model_alias,
-            session_id=row.get("session_id"),
+            session_id=session_id or None,
             project_path=project,
             project_hash=project_hash,
             timestamp_start=ts,
