@@ -40,7 +40,9 @@ def family_of(model: str | None) -> str:
             return key
     if "gemini" in m:
         return "gemini"
-    if "gpt-oss" in m or ":" in m:
+    if any(k in m for k in ("qwen3.", "qwen-max", "qwen-plus", "glm", "deepseek", "kimi", "minimax")) and "coder:" not in m:
+        return "open"
+    if "gpt-oss" in m or ":" in m or "qwen" in m:
         return "local"
     if m.startswith("gpt") or "codex" in m or m.startswith("o3") or m.startswith("o4"):
         return "gpt"
