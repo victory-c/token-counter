@@ -140,3 +140,147 @@ def test_cline_redacts_project_paths(tmp_app_config, tmp_path):
     (event,) = adapter.parse(source, RANGE)
     assert event.project_path is None
     assert event.project_hash
+
+
+def test_cline_skips_non_list_messages_file(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_5_fffff"
+    d = _session(root, sid)
+    _write(d / f"{sid}.messages.json", {"sessionId": sid, "messages": 5})
+    _messages(d / "worker__a.messages.json", "w", [_asst("m1", TS, 9, 9, 0)], parent=sid)
+    _write(d / "worker__b.messages.json", {"sessionId": "w", "messages": {"a": 1}})
+
+    adapter, source = _adapter(cfg, root)
+    assert [e.conversation_id for e in adapter.parse(source, RANGE)] == ["w"]
+
+
+def test_cline_non_dict_metadata_skips_only_that_session(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    bad = "session_6_aaaaa"
+    _write(root / bad / f"{bad}.json", {"session_id": bad, "metadata": ["importedFrom"]})
+    _messages(root / bad / f"{bad}.messages.json", bad, [_asst("m1", TS, 9, 9, 0)])
+    good = "session_6_bbbbb"
+    d = _session(root, good)
+    _messages(d / f"{good}.messages.json", good, [_asst("m1", TS, 9, 9, 0)])
+
+    adapter, source = _adapter(cfg, root)
+    assert [e.session_id for e in adapter.parse(source, RANGE)] == [good]
+
+
+def test_cline_non_dict_model_info_and_origin(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_7_ccccc"
+    d = _session(root, sid)
+    msg = _asst("m1", TS, 9, 9, 0)
+    msg["modelInfo"] = "gpt-x"
+    _write(d / f"{sid}.messages.json", {"sessionId": sid, "origin": 7, "messages": [msg]})
+
+    adapter, source = _adapter(cfg, root)
+    (event,) = adapter.parse(source, RANGE)
+    # Falls back to the session metadata's model and provider.
+    assert event.model == "gpt-test"
+    assert event.model_alias == "openai-codex/gpt-test"
+
+
+def test_cline_non_dict_metrics_record_skipped(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_8_ddddd"
+    d = _session(root, sid)
+    bad = _asst("m1", TS, 9, 9, 0)
+    bad["metrics"] = [1, 2]
+    _messages(d / f"{sid}.messages.json", sid, [bad, _asst("m2", TS, 9, 9, 0)])
+
+    adapter, source = _adapter(cfg, root)
+    assert [e.output_tokens for e in adapter.parse(source, RANGE)] == [9]
+
+
+def test_cline_non_str_cwd_is_ignored(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_9_eeeee"
+    d = _session(root, sid, cwd=5)
+    _messages(d / f"{sid}.messages.json", sid, [_asst("m1", TS, 9, 9, 0)])
+
+    adapter, source = _adapter(cfg, root)
+    (event,) = adapter.parse(source, RANGE)
+    assert event.project_path is None
+    assert event.project_hash is None
+
+
+def test_cline_bad_token_values_skip_only_that_record(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_10_fffff"
+    d = _session(root, sid)
+    bad_values = [float("inf"), float("-inf"), float("nan"), 1e400, 1e300, 10**30, True, "x"]
+    msgs = [_asst(f"bad{i}", TS, v, 9, 0) for i, v in enumerate(bad_values)]
+    msgs.append(_asst("bad_out", TS, 9, float("inf"), 0))
+    msgs.append(_asst("bad_cache", TS, 9, 9, float("nan")))
+    msgs.append(_asst("good", TS, 12.0, 3, 0))
+    _messages(d / f"{sid}.messages.json", sid, msgs)
+
+    adapter, source = _adapter(cfg, root)
+    (event,) = adapter.parse(source, RANGE)
+    assert (event.input_tokens, event.output_tokens, event.total_tokens) == (12, 3, 15)
+
+
+def test_cline_bad_timestamps_skipped(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_11_aaaaa"
+    d = _session(root, sid)
+    msgs = [
+        _asst(f"t{i}", ts, 9, 9, 0)
+        for i, ts in enumerate([float("inf"), float("nan"), 1e400, 10**30, True, "123"])
+    ]
+    msgs.append(_asst("ok", TS, 9, 9, 0))
+    _messages(d / f"{sid}.messages.json", sid, msgs)
+
+    adapter, source = _adapter(cfg, root)
+    assert len(list(adapter.parse(source, RANGE))) == 1
+
+
+def test_cline_marks_seen_only_after_accepting(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    sid = "session_12_bbbbb"
+    d = _session(root, sid)
+    # The lead copy is unusable (bad ts, then out of range, then bad tokens);
+    # the teammate snapshots carry the valid copy, which must still count.
+    _messages(
+        d / f"{sid}.messages.json",
+        sid,
+        [
+            _asst("dup", "not-a-ts", 9, 9, 0),
+            _asst("dup", 1_000_000_000_000, 9, 9, 0),
+            _asst("dup", TS, float("inf"), 9, 0),
+        ],
+    )
+    _messages(d / "worker__a.messages.json", "w", [_asst("dup", TS, 7, 2, 0)], parent=sid)
+    _messages(d / "worker__b.messages.json", "w", [_asst("dup", TS, 7, 2, 0)], parent=sid)
+
+    adapter, source = _adapter(cfg, root)
+    (event,) = adapter.parse(source, RANGE)
+    assert (event.input_tokens, event.output_tokens, event.conversation_id) == (7, 2, "w")
+
+
+def test_cline_one_bad_session_does_not_abort_scan(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "sessions"
+    bad = "session_13_aaaaa"
+    _write(root / bad / f"{bad}.json", {"session_id": {"x": 1}, "cwd": ["a"], "metadata": None})
+    (root / bad / f"{bad}.messages.json").write_text("[1, 2, 3]")
+    _write(
+        root / bad / "w.messages.json",
+        {"sessionId": 3, "messages": [None, 1, "x", {"role": "assistant", "id": {"a": 1}}]},
+    )
+    good = "session_13_bbbbb"
+    d = _session(root, good)
+    _messages(d / f"{good}.messages.json", good, [_asst("m1", TS, 9, 9, 0)])
+
+    adapter, source = _adapter(cfg, root)
+    assert [e.session_id for e in adapter.parse(source, RANGE)] == [good]

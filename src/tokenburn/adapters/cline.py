@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,14 +22,34 @@ def _load_json(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _count(metrics: dict, key: str) -> int:
-    try:
-        return max(0, int(metrics.get(key) or 0))
-    except (TypeError, ValueError):
+# No single request comes near this; anything larger is a corrupt record and
+# would only poison the ledger totals (and could overflow SQLite's int64).
+_MAX_TOKENS = 10**12
+
+
+def _count(metrics: dict, key: str) -> int | None:
+    """Return a non-negative token count, 0 when absent, None when malformed."""
+    value = metrics.get(key)
+    if value is None:
         return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if count > _MAX_TOKENS:
+        return None
+    return max(0, count)
 
 
-def _split_input(metrics: dict) -> tuple[int, int, int]:
+def _str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _split_input(metrics: dict) -> tuple[int, int, int] | None:
     """Return (input, cache_creation, cache_read) in ledger semantics.
 
     Cline copies each provider's usage as-is. OpenAI-style providers count
@@ -39,6 +60,8 @@ def _split_input(metrics: dict) -> tuple[int, int, int]:
     raw_input = _count(metrics, "inputTokens")
     cache_read = _count(metrics, "cacheReadTokens")
     cache_write = _count(metrics, "cacheWriteTokens")
+    if raw_input is None or cache_read is None or cache_write is None:
+        return None
     if cache_read <= raw_input:
         raw_input -= cache_read
     return raw_input, cache_write, cache_read
@@ -83,14 +106,20 @@ class ClineAdapter(ProviderAdapter):
             return
         # Imported history duplicates Claude Code / Codex / OpenCode logs that
         # their own adapters already count.
-        if (meta.get("metadata") or {}).get("importedFrom"):
+        # A malformed metadata block means we cannot rule out an import.
+        extra = meta.get("metadata")
+        if extra is None:
+            extra = {}
+        if not isinstance(extra, dict) or extra.get("importedFrom"):
             return
 
         tz = self.app_config.timezone
-        lead_id = str(meta.get("session_id") or session_dir.name)
+        lead_id = _str(meta.get("session_id")) or session_dir.name
         project, project_hash = project_identity(
-            meta.get("cwd") or meta.get("workspace_root"), self.app_config.privacy
+            _str(meta.get("cwd")) or _str(meta.get("workspace_root")), self.app_config.privacy
         )
+        meta_model = _str(meta.get("model"))
+        meta_provider = _str(meta.get("provider"))
 
         lead_file = session_dir / f"{session_dir.name}.messages.json"
         files = sorted(session_dir.glob("*.messages.json"), key=lambda p: (p != lead_file, p.name))
@@ -101,36 +130,54 @@ class ClineAdapter(ProviderAdapter):
                 continue
             # Teammate/subagent files live in their lead's dir and carry their
             # own sessionId; usage is rolled up to the lead session.
-            conversation_id = str(doc.get("sessionId") or lead_id)
-            for msg in doc.get("messages") or []:
+            conversation_id = _str(doc.get("sessionId")) or lead_id
+            messages = doc.get("messages")
+            if not isinstance(messages, list):
+                continue
+            for msg in messages:
                 if not isinstance(msg, dict) or msg.get("role") != "assistant":
                     continue
                 metrics = msg.get("metrics")
                 msg_id = msg.get("id")
                 ts_ms = msg.get("ts")
-                if not isinstance(metrics, dict) or not msg_id or not isinstance(ts_ms, int | float):
+                if isinstance(msg_id, int) and not isinstance(msg_id, bool):
+                    msg_id = str(msg_id)
+                if (
+                    not isinstance(metrics, dict)
+                    or not _str(msg_id)
+                    or isinstance(ts_ms, bool)
+                    or not isinstance(ts_ms, int | float)
+                ):
                     continue
-                key = event_id("cline", lead_id, str(msg_id))
+                key = event_id("cline", lead_id, msg_id)
+                # Only accepted copies are marked seen, so a later valid copy
+                # of a message still counts if an earlier one was unusable.
                 if key in seen:
                     continue
-                seen.add(key)
 
                 try:
                     ts = datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
+                    day = local_date(ts, tz)
                 except (OverflowError, OSError, ValueError):
                     continue
-                if not range_.start <= local_date(ts, tz) <= range_.end:
+                if not range_.start <= day <= range_.end:
                     continue
 
-                input_tokens, cache_write, cache_read = _split_input(metrics)
+                split = _split_input(metrics)
                 output_tokens = _count(metrics, "outputTokens")
+                if split is None or output_tokens is None:
+                    continue
+                input_tokens, cache_write, cache_read = split
                 total = input_tokens + output_tokens + cache_write + cache_read
                 if total == 0:
                     continue
+                seen.add(key)
 
-                info = msg.get("modelInfo") or {}
-                model = info.get("id") or meta.get("model")
-                provider = info.get("provider") or meta.get("provider")
+                info = msg.get("modelInfo")
+                if not isinstance(info, dict):
+                    info = {}
+                model = _str(info.get("id")) or meta_model
+                provider = _str(info.get("provider")) or meta_provider
                 yield UsageEvent(
                     id=key,
                     provider=self.id,
