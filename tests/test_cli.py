@@ -57,3 +57,19 @@ def test_import_cursor_then_report_then_export(tmp_path):
     text = out_md.read_text()
     assert "# AI Coding Agent Token Burn Report" in text
     assert "cursor" in text
+
+
+def test_load_config_adds_providers_missing_from_old_configs(tmp_path):
+    from tokenburn.config import load_config
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "version: 1\ntimezone: UTC\ndb_path: x.sqlite\n"
+        "providers:\n"
+        "  claude_code: {enabled: true, source: local_jsonl}\n"
+        "  cline: {enabled: false, source: local_json}\n"
+    )
+    loaded = load_config(cfg)
+    assert loaded.providers["qwen"].enabled is True
+    assert loaded.providers["opencode"].enabled is True
+    assert loaded.providers["cline"].enabled is False  # user's choice kept

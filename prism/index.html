@@ -544,6 +544,7 @@ const FAM = {
   gpt:    { label: "GPT · Codex", hue: "green" },
   gemini: { label: "Gemini",   hue: "cyan" },
   cursor: { label: "Cursor",   hue: "orange" },
+  open:   { label: "Qwen · GLM · DeepSeek", hue: "red" },
   local:  { label: "Local / OSS", hue: "yellow" },
   other:  { label: "Other",    hue: "grey" },
 };
@@ -552,6 +553,11 @@ const PROV = {
   codex:       { label: "Codex",       hue: "green" },
   cursor:      { label: "Cursor",      hue: "blue" },
   gemini:      { label: "Gemini · Antigravity", hue: "cyan" },
+  cline:       { label: "Cline",       hue: "purple" },
+  qwen:        { label: "Qwen Code",   hue: "red" },
+  copilot:     { label: "GitHub Copilot", hue: "mint" },
+  continue:    { label: "Continue",    hue: "yellow" },
+  opencode:    { label: "OpenCode",    hue: "pink" },
 };
 const TASK_HUE = { feature_implementation: "purple", bug_fix: "red", debugging: "orange", code_review: "blue", planning_design: "cyan",
   research: "mint", extraction: "yellow", summarization: "green", unclassified: "grey" };
@@ -756,13 +762,13 @@ function renderOutline() {
 function crumb() {
   const t = TABS.find(x => x[0] === S.tab)[1];
   const bits = [`Token Ledger`];
-  if (S.provider) bits.push(PROV[S.provider].label);
+  if (S.provider) bits.push((PROV[S.provider]?.label || S.provider));
   if (S.project != null) bits.push(D.projects[S.project]);
   $("#crumb").innerHTML = bits.map(esc).join(" / ") + ` / <b>${t}</b>`;
 }
 function filterPills() {
   const out = [];
-  if (S.provider) out.push(["provider", PROV[S.provider].label]);
+  if (S.provider) out.push(["provider", (PROV[S.provider]?.label || S.provider)]);
   if (S.project != null) out.push(["project", D.projects[S.project]]);
   if (S.family) out.push(["family", "#" + S.family]);
   if (S.day) out.push(["day", niceD(S.day)]);
@@ -878,7 +884,7 @@ function viewOverview() {
   for (const r of rows) { const p = per[idx[r[0]]]; p.c += r[8]; p.t += r[4] + r[5] + r[6] + r[7]; p.o += r[5]; p.cr += r[7]; p.inp += r[4] + r[6] + r[7]; }
   const hit = pct(t.cr, t.in + t.cw + t.cr), phit = pt ? pct(pt.cr, pt.in + pt.cw + pt.cr) : null, chit = ct ? pct(ct.cr, ct.in + ct.cw + ct.cr) : null;
   const active = per.filter(p => p.t > 0).length;
-  const title = S.project != null ? D.projects[S.project] : S.provider ? PROV[S.provider].label : "Token Ledger";
+  const title = S.project != null ? D.projects[S.project] : S.provider ? (PROV[S.provider]?.label || S.provider) : "Token Ledger";
   const bigDay = per.reduce((m, p, i) => p.c > m.c ? { c: p.c, i } : m, { c: 0, i: -1 });
 
   let h = `<h1 data-ol="${esc(title)}">${esc(title)}</h1>

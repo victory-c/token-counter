@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -96,7 +97,7 @@ class CursorAdapter(ProviderAdapter):
         self,
         row: dict,
         path: Path,
-        line_no: int,
+        seen: Counter,
         range_: DateRange,
         tz: str,
         privacy,
@@ -108,10 +109,27 @@ class CursorAdapter(ProviderAdapter):
             ts = parse_iso(str(ts_raw))
         except (ValueError, TypeError):
             return None
+        raw_model = (row.get("model") or "").strip()
+
+        # Content key, not file/line: overlapping dashboard exports repeat the
+        # same request, and must collapse to one id. Token counts and cost are
+        # left out on purpose: an export taken mid-request has partial tokens,
+        # and older exports show "Included" where newer ones show a price.
+        # Session id (Cloud Agent / Automation ID) and request kind are part of
+        # the key so rows from different sessions or kinds that share a
+        # timestamp and model never collide; both are stable across exports.
+        # The per-file occurrence number keeps genuinely distinct requests with
+        # the same full key apart. Counted before the range filter so ids do
+        # not depend on the scanned range.
+        session_id = (row.get("session_id") or "").strip()
+        request_kind = (row.get("request_type") or "").strip()
+        key = (ts.isoformat(), raw_model, session_id, request_kind)
+        occurrence = seen[key]
+        seen[key] += 1
+
         if local_date(ts, tz) < range_.start or local_date(ts, tz) > range_.end:
             return None
 
-        raw_model = (row.get("model") or "").strip()
         if raw_model.lower() in {"auto", "cursor-auto", ""}:
             model = "cursor-auto"
             model_alias = None
@@ -136,12 +154,12 @@ class CursorAdapter(ProviderAdapter):
         project, project_hash = project_identity(project, privacy)
 
         return UsageEvent(
-            id=event_id("cursor", str(path), str(line_no), str(ts_raw), raw_model),
+            id=event_id("cursor", *key, str(occurrence)),
             provider=self.id,
             tool="cursor",
             model=model,
             model_alias=model_alias,
-            session_id=row.get("session_id"),
+            session_id=session_id or None,
             project_path=project,
             project_hash=project_hash,
             timestamp_start=ts,
@@ -171,10 +189,11 @@ class CursorAdapter(ProviderAdapter):
                     raise ValueError(
                         f"{path}: missing required column(s) {sorted(missing)}; got {reader.fieldnames}"
                     )
-            for line_no, row in enumerate(reader, start=2):
+            seen: Counter = Counter()
+            for row in reader:
                 if is_native_export:
                     row = _from_cursor_native(row)
-                ev = self._row_to_event(row, path, line_no, range_, tz, privacy)
+                ev = self._row_to_event(row, path, seen, range_, tz, privacy)
                 if ev is not None:
                     yield ev
 
@@ -185,8 +204,9 @@ class CursorAdapter(ProviderAdapter):
             data = data.get("rows") or data.get("events") or []
         if not isinstance(data, list):
             raise ValueError(f"{path}: expected JSON array or {{rows:[]}} object")
-        for line_no, row in enumerate(data, start=1):
-            ev = self._row_to_event(row, path, line_no, range_, tz, privacy)
+        seen: Counter = Counter()
+        for row in data:
+            ev = self._row_to_event(row, path, seen, range_, tz, privacy)
             if ev is not None:
                 yield ev
 

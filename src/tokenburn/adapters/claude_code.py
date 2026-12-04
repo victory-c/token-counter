@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -16,6 +17,19 @@ from ..util.dates import local_date, parse_iso
 from ..util.hashing import event_id
 from ..util.paths import decode_claude_project_dir, resolve_log_dirs
 from .base import DiscoveredSource, ProviderAdapter
+
+# The Claude desktop app's Cowork / local agent mode runs Claude Code with a
+# private config dir per session, so its transcripts land in
+# <root>/<account>/<org>/local_<id>/.claude/projects/<slug>/*.jsonl instead of
+# ~/.claude/projects. Each session also has an audit.jsonl beside .claude/; it
+# repeats the same messages with streaming-snapshot output counts, so only the
+# transcripts under .claude/projects are read.
+COWORK_KIND = "cowork_sessions_dir"
+COWORK_DIR_NAME = "local-agent-mode-sessions"
+COWORK_FALLBACK = f"~/Library/Application Support/Claude/{COWORK_DIR_NAME}"
+# Overrides the probed Cowork root; set it empty (or to off/0/false/no) to turn
+# the extra source off without disabling claude_code.
+COWORK_ENV = "TOKENBURN_CLAUDE_COWORK_DIR"
 
 
 class ClaudeCodeAdapter(ProviderAdapter):
@@ -34,11 +48,20 @@ class ClaudeCodeAdapter(ProviderAdapter):
         # Keep all that exist; if none do, surface the canonical default so the
         # user can see where we looked.
         chosen = existing or candidates[:1]
+        # Cowork sessions are an extra source. A configured path named
+        # local-agent-mode-sessions is used as one; otherwise the desktop app's
+        # location (or $TOKENBURN_CLAUDE_COWORK_DIR) is added when it exists.
+        cowork_dirs = [p for p in chosen if p.name == COWORK_DIR_NAME]
+        if not cowork_dirs:
+            cowork = _cowork_root()
+            if cowork is not None and cowork.is_dir() and cowork not in chosen:
+                chosen.append(cowork)
+                cowork_dirs.append(cowork)
         return [
             DiscoveredSource(
                 provider=self.id,
                 path=p,
-                kind="local_jsonl_dir",
+                kind=COWORK_KIND if p in cowork_dirs else "local_jsonl_dir",
                 exists=p.exists() and p.is_dir(),
             )
             for p in chosen
@@ -49,9 +72,11 @@ class ClaudeCodeAdapter(ProviderAdapter):
             return
         tz = self.app_config.timezone
         privacy = self.app_config.privacy
-        for jsonl_path in sorted(source.path.glob("**/*.jsonl")):
-            project_path = self._project_from_filename(jsonl_path, source.path)
-            yield from self._parse_file(jsonl_path, project_path, range_, tz, privacy)
+        roots = _cowork_project_dirs(source.path) if source.kind == COWORK_KIND else [source.path]
+        for root in roots:
+            for jsonl_path in sorted(root.glob("**/*.jsonl")):
+                project_path = self._project_from_filename(jsonl_path, root)
+                yield from self._parse_file(jsonl_path, project_path, range_, tz, privacy)
 
     def _project_from_filename(self, jsonl_path: Path, root: Path) -> str:
         try:
@@ -128,6 +153,25 @@ class ClaudeCodeAdapter(ProviderAdapter):
                     source_parser="claude_native_jsonl",
                     confidence=Confidence.EXACT_FROM_LOCAL_LOG,
                 )
+
+
+def _cowork_root() -> Path | None:
+    raw = os.environ.get(COWORK_ENV)
+    if raw is None:
+        raw = COWORK_FALLBACK
+    elif raw.strip().lower() in {"", "0", "off", "false", "no"}:
+        return None
+    return Path(raw).expanduser()
+
+
+def _cowork_project_dirs(root: Path) -> list[Path]:
+    """Every <session>/.claude/projects dir under a Cowork sessions root."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):
+        if Path(dirpath).name == ".claude" and "projects" in dirnames:
+            found.append(Path(dirpath) / "projects")
+            dirnames.clear()  # nothing else of interest inside .claude
+    return sorted(found)
 
 
 def reconcile_with_ccusage(db, range_: DateRange, console: Console) -> None:

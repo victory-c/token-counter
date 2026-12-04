@@ -53,15 +53,25 @@ def _root(
 
 def _adapter_for(name: str, app_cfg: AppConfig):
     from .adapters.claude_code import ClaudeCodeAdapter
+    from .adapters.cline import ClineAdapter
     from .adapters.codex import CodexAdapter
+    from .adapters.continue_dev import ContinueAdapter
+    from .adapters.copilot import CopilotAdapter
     from .adapters.cursor import CursorAdapter
     from .adapters.gemini import GeminiAdapter
+    from .adapters.opencode import OpenCodeAdapter
+    from .adapters.qwen import QwenAdapter
 
     registry = {
         "claude_code": ClaudeCodeAdapter,
         "codex": CodexAdapter,
         "cursor": CursorAdapter,
         "gemini": GeminiAdapter,
+        "cline": ClineAdapter,
+        "qwen": QwenAdapter,
+        "copilot": CopilotAdapter,
+        "continue": ContinueAdapter,
+        "opencode": OpenCodeAdapter,
     }
     cls = registry.get(name)
     if cls is None:
