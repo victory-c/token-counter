@@ -67,47 +67,56 @@ class ContinueAdapter(ProviderAdapter):
         # Occurrence counter keeps genuinely repeated identical calls distinct
         # while still giving the n-th copy the same id in every file.
         occurrences: Counter[tuple] = Counter()
+        for line in _read_lines(path):
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict) or rec.get("eventName", "tokensGenerated") != "tokensGenerated":
+                continue
+            ts_raw = rec.get("timestamp")
+            try:
+                ts = parse_iso(str(ts_raw))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            input_tokens = _to_int(rec.get("promptTokens"))
+            output_tokens = _to_int(rec.get("generatedTokens"))
+            if input_tokens is None and output_tokens is None:
+                continue
+            model = str(rec.get("model") or "").strip() or None
+            provider = str(rec.get("provider") or "").strip()
+
+            key = (str(ts_raw), model or "", provider, input_tokens, output_tokens)
+            occurrences[key] += 1
+            if not range_.start <= local_date(ts, tz) <= range_.end:
+                continue
+
+            yield UsageEvent(
+                id=event_id("continue", *map(str, key), str(occurrences[key])),
+                provider=self.id,
+                tool="continue",
+                model=model,
+                model_alias=model,
+                timestamp_start=ts,
+                timezone=tz,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                total_tokens=(input_tokens or 0) + (output_tokens or 0),
+                source_type="local_jsonl",
+                source_path=str(path),
+                source_parser="continue_tokens_generated",
+                confidence=Confidence.EXACT_FROM_LOCAL_LOG,
+            )
+
+
+def _read_lines(path: Path) -> Iterator[str]:
+    """Yield lines of ``path``; an unreadable file (permissions, deleted
+    mid-scan, I/O error) ends early instead of aborting the whole parse."""
+    try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(rec, dict) or rec.get("eventName", "tokensGenerated") != "tokensGenerated":
-                    continue
-                ts_raw = rec.get("timestamp")
-                try:
-                    ts = parse_iso(str(ts_raw))
-                except (ValueError, TypeError, OverflowError):
-                    continue
-                input_tokens = _to_int(rec.get("promptTokens"))
-                output_tokens = _to_int(rec.get("generatedTokens"))
-                if input_tokens is None and output_tokens is None:
-                    continue
-                model = str(rec.get("model") or "").strip() or None
-                provider = str(rec.get("provider") or "").strip()
-
-                key = (str(ts_raw), model or "", provider, input_tokens, output_tokens)
-                occurrences[key] += 1
-                if not range_.start <= local_date(ts, tz) <= range_.end:
-                    continue
-
-                yield UsageEvent(
-                    id=event_id("continue", *map(str, key), str(occurrences[key])),
-                    provider=self.id,
-                    tool="continue",
-                    model=model,
-                    model_alias=model,
-                    timestamp_start=ts,
-                    timezone=tz,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=(input_tokens or 0) + (output_tokens or 0),
-                    source_type="local_jsonl",
-                    source_path=str(path),
-                    source_parser="continue_tokens_generated",
-                    confidence=Confidence.EXACT_FROM_LOCAL_LOG,
-                )
+            yield from fh
+    except OSError:
+        return
 
 
 def _to_int(v) -> int | None:

@@ -94,3 +94,61 @@ def test_continue_discover_reports_missing_dir(tmp_app_config, tmp_path):
     adapter, src = _adapter(cfg, tmp_path / "nope")
     assert not src.exists
     assert list(adapter.parse(src, RANGE)) == []
+
+
+def test_continue_skips_unreadable_file(tmp_app_config, tmp_path, monkeypatch):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "dev_data"
+    bad = root / "0.1.0" / "tokensGenerated.jsonl"
+    _write(bad, [_rec("2026-01-07T08:00:00.000Z", "model-a", 10, 1)])
+    _write(
+        root / "0.2.0" / "tokensGenerated.jsonl",
+        [_rec("2026-01-07T09:00:00.000Z", "model-b", 20, 2)],
+    )
+
+    real_open = Path.open
+
+    def flaky_open(self, *args, **kwargs):
+        if self == bad:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+    adapter, src = _adapter(cfg, root)
+    events = list(adapter.parse(src, RANGE))
+
+    assert [e.model for e in events] == ["model-b"]
+
+
+def test_continue_clamps_negative_and_truncates_float_counts(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "dev_data"
+    _write(
+        root / "0.2.0" / "tokensGenerated.jsonl",
+        [
+            _rec("2026-01-08T08:00:00.000Z", "neg", -3, 5),
+            _rec("2026-01-08T08:00:01.000Z", "float", 2.9, 7.5),
+            _rec("2026-01-08T08:00:02.000Z", "bool", True, 4),
+            _rec("2026-01-08T08:00:03.000Z", "none", None, None),  # dropped: no counts
+        ],
+    )
+    adapter, src = _adapter(cfg, root)
+    by_model = {e.model: e for e in adapter.parse(src, RANGE)}
+
+    assert set(by_model) == {"neg", "float", "bool"}
+    assert (by_model["neg"].input_tokens, by_model["neg"].output_tokens) == (0, 5)
+    assert by_model["neg"].total_tokens == 5
+    assert (by_model["float"].input_tokens, by_model["float"].output_tokens) == (2, 7)
+    assert by_model["float"].total_tokens == 9
+    assert by_model["bool"].input_tokens is None
+    assert by_model["bool"].total_tokens == 4
+
+
+def test_continue_naive_timestamp_treated_as_utc(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    root = tmp_path / "dev_data"
+    _write(root / "0.2.0" / "tokensGenerated.jsonl", [_rec("2026-01-09T10:00:00", "model-a", 1, 1)])
+    adapter, src = _adapter(cfg, root)
+    [ev] = list(adapter.parse(src, RANGE))
+
+    assert ev.timestamp_start.isoformat() == "2026-01-09T10:00:00+00:00"
