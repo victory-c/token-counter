@@ -132,3 +132,84 @@ def test_copilot_privacy_redacts_project(tmp_app_config, tmp_path):
     events = list(adapter.parse(src, RANGE))
     assert all(e.project_path is None and e.project_hash for e in events)
     assert not any("SECRET-PROMPT-TEXT" in json.dumps(e.to_row(), default=str) for e in events)
+
+
+def _single_session(tmp_path: Path, name: str, lines: list[str]) -> Path:
+    user = tmp_path / "Code" / "User"
+    chat = user / "globalStorage" / "emptyWindowChatSessions"
+    chat.mkdir(parents=True, exist_ok=True)
+    (chat / name).write_text("\n".join(lines) + "\n")
+    return user
+
+
+def test_copilot_truncated_oplog_keeps_state(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    ops = [
+        {"kind": 0, "v": {"sessionId": "s", "requests": []}},
+        {"kind": 2, "k": ["requests"], "v": [_request("req-a", T0)]},
+        {"kind": 1, "k": ["requests", 0, "promptTokens"], "v": 100},
+        {"kind": 1, "k": ["requests", 0, "completionTokens"], "v": 10},
+    ]
+    lines = [json.dumps(op) for op in ops]
+    lines.insert(3, "not json at all")  # malformed line in the middle
+    lines.insert(4, json.dumps({"kind": 1, "k": ["requests", 9, "x"], "v": 1}))  # bad path
+    lines.append('{"kind": 1, "k": ["requests", 0, "completionTo')  # truncated tail
+    adapter = _adapter(cfg, _single_session(tmp_path, "s.jsonl", lines))
+    [src] = adapter.discover()
+    [ev] = list(adapter.parse(src, RANGE))
+    assert ev.input_tokens == 100 and ev.output_tokens == 10
+
+
+def test_copilot_bad_request_shapes_are_skipped(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    good = {**_request("req-good", T0), "promptTokens": 5, "completionTokens": 1}
+    bad = [
+        {**_request("r1", T0), "promptTokens": 5, "result": "oops"},
+        {**_request("r2", T0), "promptTokens": 5, "result": {"metadata": ["x"]}},
+        {
+            **_request("r3", T0),
+            "promptTokens": 5,
+            "modelId": ["not", "a", "string"],
+            "result": {"metadata": {"toolCallRounds": {"a": 1}, "resolvedModel": 7}},
+        },
+        {
+            **_request("r4", T0),
+            "promptTokens": 5,
+            "result": {
+                "metadata": {
+                    "toolCallRounds": [{"modelId": ["x"], "thinking": "lots"}, "junk"],
+                }
+            },
+        },
+        {**_request("r5", T0), "requestId": {"x": 1}, "promptTokens": True},
+    ]
+    state = {"sessionId": ["bad"], "requests": [good, *bad]}
+    user = _single_session(tmp_path, "s.json", [json.dumps(state)])
+    adapter = _adapter(cfg, user)
+    [src] = adapter.discover()
+    events = list(adapter.parse(src, RANGE))
+    # good + r1..r4; r5 has no usable usage (a bool is not a token count).
+    assert [e.input_tokens for e in events] == [5] * 5
+    assert all(e.session_id == "s" for e in events)  # non-string sessionId -> file stem
+    assert all(e.model in {"copilot/auto", None} for e in events)
+
+    # A non-list "requests" yields nothing rather than raising.
+    (user / "globalStorage" / "emptyWindowChatSessions" / "s.json").write_text(
+        json.dumps({"sessionId": "s", "requests": 42})
+    )
+    assert list(adapter.parse(src, RANGE)) == []
+
+
+def test_copilot_null_prompt_tokens_falls_back_to_metadata(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    req = {
+        **_request("req-a", T0),
+        "promptTokens": None,
+        "completionTokens": None,
+        "result": {"metadata": {"promptTokens": 321, "outputTokens": 12}},
+    }
+    user = _single_session(tmp_path, "s.json", [json.dumps({"sessionId": "s", "requests": [req]})])
+    adapter = _adapter(cfg, user)
+    [src] = adapter.discover()
+    [ev] = list(adapter.parse(src, RANGE))
+    assert ev.input_tokens == 321 and ev.output_tokens == 12

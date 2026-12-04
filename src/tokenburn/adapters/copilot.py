@@ -34,38 +34,56 @@ from .base import DiscoveredSource, ProviderAdapter
 APP_SUPPORT_ROOTS = ["~/Library/Application Support", "~/.config"]
 
 
+def _apply_op(state, op: dict):
+    """Apply one op-log entry to ``state`` and return the new state."""
+    kind, keys, value = op.get("kind"), op.get("k") or [], op.get("v")
+    if kind == 0:
+        return value
+    if state is None or not keys or not isinstance(keys, list):
+        return state
+    if kind == 1:
+        target = state
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = value
+    elif kind == 2:
+        target = state
+        for key in keys:
+            target = target[key]
+        if not isinstance(target, list) or not isinstance(value or [], list):
+            return state
+        if op.get("i") is not None:
+            del target[op["i"] :]
+        target.extend(value or [])
+    return state
+
+
 def _replay(path: Path) -> dict | None:
-    """Rebuild the final session state from a snapshot or an op-log."""
+    """Rebuild the final session state from a snapshot or an op-log.
+
+    A truncated or malformed op-log line (e.g. a file still being written, or
+    a patch whose path no longer exists) is skipped; the state built from the
+    other lines is kept rather than discarding the whole session.
+    """
+    state = None
     try:
         if path.suffix == ".json":
             state = json.loads(path.read_text(encoding="utf-8"))
             return state if isinstance(state, dict) else None
-        state = None
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 if not line.strip():
                     continue
-                op = json.loads(line)
-                kind, keys, value = op.get("kind"), op.get("k") or [], op.get("v")
-                if kind == 0:
-                    state = value
-                elif state is None or not keys:
+                try:
+                    op = json.loads(line)
+                    if isinstance(op, dict):
+                        state = _apply_op(state, op)
+                except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                     continue
-                elif kind == 1:
-                    target = state
-                    for key in keys[:-1]:
-                        target = target[key]
-                    target[keys[-1]] = value
-                elif kind == 2:
-                    target = state
-                    for key in keys:
-                        target = target[key]
-                    if op.get("i") is not None:
-                        del target[op["i"] :]
-                    target.extend(value or [])
-        return state if isinstance(state, dict) else None
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-        return None
+    except (OSError, ValueError):
+        # ValueError covers UnicodeDecodeError mid-file; keep what was built.
+        pass
+    return state if isinstance(state, dict) else None
 
 
 def _workspace_folder(session_file: Path) -> str | None:
@@ -87,7 +105,26 @@ def _ms(value) -> datetime | None:
 
 
 def _int(value) -> int | None:
-    return int(value) if isinstance(value, (int, float)) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _list(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _str(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _first(*values):
+    """The first value that is not None (a present-but-null key counts as absent)."""
+    return next((v for v in values if v is not None), None)
 
 
 def _session_files(user_dir: Path) -> list[Path]:
@@ -136,17 +173,17 @@ class CopilotAdapter(ProviderAdapter):
 
     def _session_events(self, path: Path, state: dict, range_: DateRange) -> Iterator[UsageEvent]:
         tz = self.app_config.timezone
-        session_id = state.get("sessionId") or path.stem
+        session_id = _str(state.get("sessionId")) or path.stem
         project, project_hash = project_identity(_workspace_folder(path), self.app_config.privacy)
 
-        for index, req in enumerate(state.get("requests") or []):
+        for index, req in enumerate(_list(state.get("requests"))):
             if not isinstance(req, dict):
                 continue
             ts = _ms(req.get("timestamp"))
             if ts is None or not (range_.start <= local_date(ts, tz) <= range_.end):
                 continue
-            meta = (req.get("result") or {}).get("metadata") or {}
-            rounds = [r for r in meta.get("toolCallRounds") or [] if isinstance(r, dict)]
+            meta = _dict(_dict(req.get("result")).get("metadata"))
+            rounds = [r for r in _list(meta.get("toolCallRounds")) if isinstance(r, dict)]
 
             # completionTokens is cumulative across all tool-call rounds of the
             # request. promptTokens, however, is only the context size of the
@@ -154,31 +191,33 @@ class CopilotAdapter(ProviderAdapter):
             # recorded here is a lower bound on what was actually processed; the
             # event is therefore marked as estimated. No cache split is
             # recorded, so cache fields stay unknown.
-            input_tokens = _int(req.get("promptTokens", meta.get("promptTokens")))
-            output_tokens = _int(req.get("completionTokens", meta.get("outputTokens")))
+            #
+            # metadata.outputTokens is only the LAST round's output (unlike the
+            # cumulative top-level completionTokens), so the fallback undercounts
+            # multi-round requests; it is used only for older builds that lack
+            # completionTokens.
+            input_tokens = _int(_first(req.get("promptTokens"), meta.get("promptTokens")))
+            output_tokens = _int(_first(req.get("completionTokens"), meta.get("outputTokens")))
             if input_tokens is None and output_tokens is None:
                 continue
             thinking = [
-                t
-                for r in rounds
-                if isinstance(r.get("thinking"), dict)
-                and (t := _int(r["thinking"].get("tokens"))) is not None
+                t for r in rounds if (t := _int(_dict(r.get("thinking")).get("tokens"))) is not None
             ]
             reasoning = sum(thinking) if thinking else None
 
             # Requests made through a router label like "copilot/auto" record the
             # real model on each tool-call round.
-            alias = req.get("modelId") or None
+            alias = _str(req.get("modelId"))
             model = alias
             if not alias or alias.startswith("copilot/"):
-                round_models = Counter(r["modelId"] for r in rounds if r.get("modelId"))
+                round_models = Counter(m for r in rounds if (m := _str(r.get("modelId"))))
                 model = (
                     round_models.most_common(1)[0][0]
                     if round_models
-                    else meta.get("resolvedModel") or alias
+                    else _str(meta.get("resolvedModel")) or alias
                 )
 
-            request_key = req.get("requestId") or str(index)
+            request_key = _str(req.get("requestId")) or str(index)
             yield UsageEvent(
                 id=event_id("copilot", str(session_id), str(request_key)),
                 provider=self.id,
