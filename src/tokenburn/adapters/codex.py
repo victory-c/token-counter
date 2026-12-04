@@ -5,6 +5,7 @@ import json
 import logging
 import shutil
 import subprocess
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -57,6 +58,62 @@ def _record_model(payload: dict) -> str | None:
         else:
             if isinstance(value, str) and value.strip():
                 return value.strip()
+    return None
+
+
+def _uuid7_ms(value: object) -> int | None:
+    """Creation time (Unix ms) encoded in a UUIDv7, else None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return None
+    if parsed.version != 7:
+        return None
+    return parsed.int >> 80
+
+
+def _is_child_thread(meta: dict) -> bool:
+    """Whether a rollout belongs to a thread spawned from another one.
+
+    Such a rollout opens with history it inherited: a fork replays the parent
+    thread's turns (token_count reports included, timestamps rewritten to the
+    fork time) and a subagent may start from a compacted copy of its parent's
+    context, again with the parent's last token_count. Those requests were
+    already counted in the parent's rollout. The replay ends at the thread's
+    first own turn: the first task_started/turn_context whose turn_id, a
+    UUIDv7, was minted no earlier than the thread itself. Inherited turns all
+    started before the fork. Turn ids that are not UUIDv7 (Codex writes
+    placeholders such as "rollout-2" for some replayed turns) decide nothing.
+
+    session_meta.subagent_history_start_ordinal is not used: older forks do
+    not write it, and in compressed rollouts it often points past the
+    thread's own work because the records were renumbered.
+    """
+    if meta.get("forked_from_id") or meta.get("parent_thread_id"):
+        return True
+    if meta.get("subagent_history_start_ordinal") is not None:
+        return True
+    source = meta.get("source")
+    return isinstance(source, dict) and "subagent" in source
+
+
+def _thread_created_ms(meta: dict) -> int | None:
+    """When the thread was created: its UUIDv7 id, else session_meta's time.
+
+    The id is preferred: session_meta.timestamp can lag it by seconds, and a
+    parent turn started in that gap would otherwise count as the child's own.
+    """
+    created = _uuid7_ms(meta.get("id"))
+    if created is not None:
+        return created
+    raw = meta.get("timestamp")
+    if isinstance(raw, str) and raw:
+        try:
+            return int(parse_iso(raw).timestamp() * 1000)
+        except ValueError:
+            return None
     return None
 
 
@@ -202,6 +259,18 @@ class CodexAdapter(ProviderAdapter):
         ]
 
     def parse(self, source: DiscoveredSource, range_: DateRange) -> Iterator[UsageEvent]:
+        for _session_id, events, _complete in self.parse_sessions(source, range_):
+            yield from events
+
+    def parse_sessions(
+        self, source: DiscoveredSource, range_: DateRange
+    ) -> Iterator[tuple[str, list[UsageEvent], bool]]:
+        """Parse rollouts one session at a time: ``(session_id, events, complete)``.
+
+        ``complete`` is True only when every copy of the session's rollout was
+        read to the end; a copy that could not be decompressed or read leaves
+        it False, since requests only that copy held are then missing.
+        """
         if not source.exists:
             return
         tz = self.app_config.timezone
@@ -226,17 +295,22 @@ class CodexAdapter(ProviderAdapter):
         skipped = 0
         for session_id, paths in sorted(copies.items()):
             seen: set[str] = set()
+            events: list[UsageEvent] = []
+            complete = True
             for path in sorted(paths, key=lambda p: p.suffix == ".zst"):
                 if path.suffix == ".zst" and not can_decompress:
                     skipped += 1
+                    complete = False
                     continue
                 try:
                     for event in self._parse_file(path, session_id, range_, tz, privacy):
                         if event.id not in seen:
                             seen.add(event.id)
-                            yield event
+                            events.append(event)
                 except _read_errors() as exc:
+                    complete = False
                     log.warning("codex: could not read %s: %s", path.name, exc)
+            yield session_id, events, complete
         if skipped:
             log.warning(
                 "codex: skipped %d compressed rollout(s); install zstd or the "
@@ -252,9 +326,11 @@ class CodexAdapter(ProviderAdapter):
         current_model, current_cwd = _prescan_context(path)
         prev_usage = {field: 0 for field in _USAGE_FIELDS}
         prev_cumulative: dict | None = None
-        replay_end = 0
+        seen_meta = False
+        inherited = False
+        created_ms = 0
         with _open_rollout(path) as fh:
-            for index, raw_line in enumerate(fh):
+            for raw_line in fh:
                 line = raw_line.strip()
                 if not line:
                     continue
@@ -277,16 +353,20 @@ class CodexAdapter(ProviderAdapter):
                 if isinstance(cwd, str) and cwd.strip():
                     current_cwd = cwd.strip()
 
-                # A forked subagent's rollout starts by replaying the parent
-                # thread's history, token_count reports included, up to
-                # subagent_history_start_ordinal. Those requests belong to the
-                # parent session, and Codex rewrites their timestamps when it
-                # compresses the file, so counting them double counts and
-                # their ids drift between copies. Only track their totals.
-                if rtype == "session_meta" and payload.get("forked_from_id"):
-                    start = payload.get("subagent_history_start_ordinal")
-                    if isinstance(start, int):
-                        replay_end = start
+                # A rollout can open with history inherited from another thread
+                # (see _is_child_thread). Only the thread's own turns count.
+                if rtype == "session_meta" and not seen_meta:
+                    seen_meta = True
+                    if _is_child_thread(payload):
+                        created_ms = _thread_created_ms(payload)
+                        inherited = created_ms is not None
+                elif inherited and (
+                    rtype == "turn_context"
+                    or (rtype == "event_msg" and payload.get("type") == "task_started")
+                ):
+                    turn_ms = _uuid7_ms(payload.get("turn_id"))
+                    if turn_ms is not None and turn_ms >= created_ms:
+                        inherited = False
 
                 if rtype != "event_msg":
                     continue
@@ -326,8 +406,7 @@ class CodexAdapter(ProviderAdapter):
                         for field in _USAGE_FIELDS
                     }
 
-                ordinal = rec.get("ordinal")
-                if (ordinal if isinstance(ordinal, int) else index) < replay_end:
+                if inherited:
                     continue
                 ts_raw = rec.get("timestamp")
                 if not ts_raw:

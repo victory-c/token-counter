@@ -4,6 +4,7 @@ import json
 import logging
 import shutil
 import subprocess
+import uuid
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -229,42 +230,154 @@ def test_unreadable_compressed_rollout_is_skipped_not_fatal(
     assert "could not read rollout-2026-04-16T08-00-00-other.jsonl.zst" in caplog.text
 
 
-def _ordinal_rollout(path: Path, meta: dict, records: list[tuple[str, dict, dict]]) -> None:
+FORK_MS = 1_776_247_200_000  # 2026-04-15T10:00:00Z
+FORK_TS = "2026-04-15T10:00:00.000Z"
+
+
+def _uuid7(ms: int, tail: int = 1) -> str:
+    """A UUIDv7 minted at Unix time ``ms`` (Codex's thread and turn ids)."""
+    value = (ms << 80) | (0x7 << 76) | (0b10 << 62) | tail
+    return str(uuid.UUID(int=value))
+
+
+def _turn(turn_ms: int, ts: str = FORK_TS) -> list[dict]:
+    turn_id = _uuid7(turn_ms, tail=turn_ms)
+    return [
+        {
+            "timestamp": ts,
+            "type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": turn_id},
+        },
+        {
+            "timestamp": ts,
+            "type": "turn_context",
+            "payload": {"turn_id": turn_id, "model": "gpt-5.4"},
+        },
+    ]
+
+
+def _count(ts: str, last: dict, total: dict) -> dict:
+    info = {"last_token_usage": last, "total_token_usage": total}
+    return {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": info}}
+
+
+def _child_rollout(path: Path, meta: dict, records: list[dict]) -> None:
     """A rollout whose records carry Codex's `ordinal` field."""
-    lines = [{"timestamp": "2026-04-15T10:00:00Z", "type": "session_meta", "payload": meta}]
-    for ts, last, total in records:
-        info = {"last_token_usage": last, "total_token_usage": total}
-        lines.append(
-            {"timestamp": ts, "type": "event_msg", "payload": {"type": "token_count", "info": info}}
-        )
+    lines = [{"timestamp": FORK_TS, "type": "session_meta", "payload": meta}, *records]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join(json.dumps({**rec, "ordinal": i}) + "\n" for i, rec in enumerate(lines))
     )
 
 
-@pytest.mark.parametrize("forked", [True, False])
-def test_forked_subagent_does_not_count_replayed_parent_history(tmp_path, tmp_app_config, forked):
+PARENT_A, PARENT_B = _usage(100, 40, 10), _usage(200, 150, 20)
+PARENT_TOTAL = _usage(300, 190, 30)
+OWN = _usage(400, 300, 40)
+
+
+def _replayed_parent_history() -> list[dict]:
+    """Two parent requests replayed into a child, stamped with the fork time."""
+    return [
+        *_turn(FORK_MS - 600_000),  # the parent's turn, started 10 min before the fork
+        _count(FORK_TS, PARENT_A, PARENT_A),
+        _count(FORK_TS, PARENT_B, PARENT_TOTAL),
+    ]
+
+
+def _own_turn() -> list[dict]:
+    return [
+        *_turn(FORK_MS + 5_000, ts="2026-04-15T10:00:05Z"),
+        # Codex repeats the inherited last report when the child's turn opens.
+        _count("2026-04-15T10:00:06Z", PARENT_B, PARENT_TOTAL),
+        _count("2026-04-15T10:05:00Z", OWN, _usage(700, 490, 70)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        # Older forks (Apr 2026) carry no subagent_history_start_ordinal.
+        {"forked_from_id": "parent-1"},
+        {"forked_from_id": "parent-1", "subagent_history_start_ordinal": 7},
+        # The ordinal can also point past the child's own work once Codex
+        # renumbers a compressed rollout; it is not trusted.
+        {"forked_from_id": "parent-1", "subagent_history_start_ordinal": 99},
+        {"forked_from_id": "parent-1", "subagent_history_start_ordinal": 2},
+    ],
+    ids=["no_history_start", "history_start", "history_start_too_late", "history_start_too_early"],
+)
+def test_fork_counts_only_its_own_turns(tmp_path, tmp_app_config, meta):
     cfg, _ = tmp_app_config
-    meta = {"id": "child-1", "subagent_history_start_ordinal": 3}
-    if forked:
-        meta["forked_from_id"] = "parent-1"
-    parent_a, parent_b = _usage(100, 40, 10), _usage(200, 150, 20)
-    own = _usage(400, 300, 40)
-    _ordinal_rollout(
+    meta = {"id": _uuid7(FORK_MS), **meta}
+    _child_rollout(
         tmp_path / "sessions" / "2026" / "04" / "15" / NAME,
         meta,
-        [
-            # Ordinals 1-2: the parent's requests, replayed when the child forked.
-            ("2026-04-15T10:00:00.001Z", parent_a, parent_a),
-            ("2026-04-15T10:00:00.002Z", parent_b, _usage(300, 190, 30)),
-            # Ordinal 3 on: the child's own request.
-            ("2026-04-15T10:05:00Z", own, _usage(700, 490, 70)),
-        ],
+        _replayed_parent_history() + _own_turn(),
     )
-    totals = [e.total_tokens for e in _parse(cfg, tmp_path / "sessions")]
-    # Without forked_from_id the ordinal marks no replay: everything is the child's.
-    assert totals == ([440] if forked else [110, 220, 440])
+    events = _parse(cfg, tmp_path / "sessions")
+    assert [e.total_tokens for e in events] == [440]
+    assert events[0].timestamp_start.isoformat() == "2026-04-15T10:05:00+00:00"
+
+
+def test_fork_with_no_turn_of_its_own_counts_nothing(tmp_path, tmp_app_config):
+    # A fork that was opened and abandoned: the file is the parent's replay only.
+    cfg, _ = tmp_app_config
+    _child_rollout(
+        tmp_path / "sessions" / "2026" / "04" / "15" / NAME,
+        {"id": _uuid7(FORK_MS), "forked_from_id": "parent-1"},
+        _replayed_parent_history(),
+    )
+    assert _parse(cfg, tmp_path / "sessions") == []
+
+
+def test_subagent_skips_compacted_parent_context(tmp_path, tmp_app_config):
+    # A guardian-style subagent: not a fork, but it opens with a compacted copy
+    # of the parent's context and the parent's last token_count.
+    cfg, _ = tmp_app_config
+    meta = {
+        "id": _uuid7(FORK_MS),
+        "parent_thread_id": "parent-1",
+        "source": {"subagent": {"other": "guardian"}},
+        "subagent_history_start_ordinal": 5,
+    }
+    records = [
+        {"timestamp": FORK_TS, "type": "compacted", "payload": {}},
+        {"timestamp": FORK_TS, "type": "turn_context", "payload": {"turn_id": _uuid7(FORK_MS - 1)}},
+        _count(FORK_TS, PARENT_B, PARENT_TOTAL),
+        *_own_turn(),
+    ]
+    _child_rollout(tmp_path / "sessions" / "2026" / "04" / "15" / NAME, meta, records)
+    assert [e.total_tokens for e in _parse(cfg, tmp_path / "sessions")] == [440]
+
+
+def test_subagent_work_before_history_start_is_counted(tmp_path, tmp_app_config):
+    # Spawned (not forked) subagents start with their own turn; whatever
+    # subagent_history_start_ordinal says, nothing before it is inherited.
+    cfg, _ = tmp_app_config
+    meta = {
+        "id": _uuid7(FORK_MS),
+        "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent-1"}}},
+        "subagent_history_start_ordinal": 50,
+    }
+    records = [
+        *_turn(FORK_MS + 3, ts="2026-04-15T10:00:01Z"),
+        _count("2026-04-15T10:00:02Z", PARENT_A, PARENT_A),
+        _count("2026-04-15T10:00:03Z", PARENT_B, PARENT_TOTAL),
+    ]
+    _child_rollout(tmp_path / "sessions" / "2026" / "04" / "15" / NAME, meta, records)
+    assert [e.total_tokens for e in _parse(cfg, tmp_path / "sessions")] == [110, 220]
+
+
+def test_top_level_thread_never_skips_usage(tmp_path, tmp_app_config):
+    # Only child threads inherit history; a normal session's turn ids are
+    # not compared with anything.
+    cfg, _ = tmp_app_config
+    _child_rollout(
+        tmp_path / "sessions" / "2026" / "04" / "15" / NAME,
+        {"id": _uuid7(FORK_MS)},
+        _replayed_parent_history(),
+    )
+    assert [e.total_tokens for e in _parse(cfg, tmp_path / "sessions")] == [110, 220]
 
 
 @needs_zstd
@@ -273,22 +386,16 @@ def test_compressed_fork_with_rewritten_timestamps_keeps_its_ids(tmp_path, tmp_a
     # start when it compresses it. The replayed records are skipped and the
     # child's own records keep theirs, so the copies still agree.
     cfg, _ = tmp_app_config
-    meta = {"id": "child-1", "forked_from_id": "parent-1", "subagent_history_start_ordinal": 2}
-    a, b = _usage(100, 40, 10), _usage(200, 150, 20)
+    meta = {"id": _uuid7(FORK_MS), "forked_from_id": "parent-1"}
     day = tmp_path / "sessions" / "2026" / "04" / "15"
-    _ordinal_rollout(
-        day / NAME,
-        meta,
-        [
-            ("2026-04-15T10:00:00.004Z", a, a),
-            ("2026-04-15T10:05:00Z", b, _usage(300, 190, 30)),
-        ],
-    )
+    replay = _replayed_parent_history()
+    replay[2]["timestamp"] = "2026-04-15T09:52:00Z"  # the live file kept the parent's time
+    _child_rollout(day / NAME, meta, replay + _own_turn())
     baseline = _parse(cfg, tmp_path / "sessions")
-    assert [e.total_tokens for e in baseline] == [220]
+    assert [e.total_tokens for e in baseline] == [440]
 
     plain = day / NAME
-    rewritten = plain.read_text().replace("2026-04-15T10:00:00.004Z", "2026-04-15T10:00:00Z")
+    rewritten = plain.read_text().replace("2026-04-15T09:52:00Z", FORK_TS)
     plain.unlink()
     _compress(rewritten.encode(), tmp_path / "archived_sessions" / (NAME + ".zst"))
     assert _key(_parse(cfg, tmp_path / "sessions")) == _key(baseline)
