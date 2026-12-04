@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Export aggregated token usage from the TokenCounter SQLite DB to prism/data.json.
+
+Stdlib only. Reads ~/.tokenburn/tokenburn.sqlite (override with TOKENBURN_DB),
+never reads prompts or code — only the numeric usage_events rows plus the
+session task classifications. Output is aggregated per day/model, per
+day/hour, and per session so the dashboard can filter client-side.
+
+Usage:
+    python3 prism/build_data.py            # writes prism/data.json
+    python3 prism/build_data.py --out x.json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+from collections import defaultdict
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_DB = Path(os.environ.get("TOKENBURN_DB", "~/.tokenburn/tokenburn.sqlite")).expanduser()
+HOME = str(Path.home())
+
+# Subscriptions you pay for, used for the "value multiple" callout.
+# Edit to match your plans. renew_day = day of month the cycle restarts.
+PLANS = [
+    {"provider": "claude_code", "name": "Claude Ultra", "usd_per_month": 200, "renew_day": 25},
+]
+
+
+def family_of(model: str | None) -> str:
+    m = (model or "").lower()
+    for key in ("opus", "fable", "sonnet", "haiku"):
+        if key in m:
+            return key
+    if "gemini" in m:
+        return "gemini"
+    if "gpt-oss" in m or ":" in m:
+        return "local"
+    if m.startswith("gpt") or "codex" in m or m.startswith("o3") or m.startswith("o4"):
+        return "gpt"
+    if "cursor" in m:
+        return "cursor"
+    return "other"
+
+
+# Top-level folders that hold several projects: name those by two segments.
+CONTAINER_DIRS = {"questspace", "Documents", "Desktop", "Projects", "code"}
+
+_WT = re.compile(r"/(?:\.claude/worktrees|\.worktrees|worktrees)/[^/]+.*$")
+
+
+def normalize_project(path: str | None) -> tuple[str, str, bool]:
+    """Return (display name, canonical path, is_worktree)."""
+    if not path:
+        return ("(unknown)", "", False)
+    p = path.rstrip("/")
+    is_wt = bool(_WT.search(p))
+    p = _WT.sub("", p)
+    host = ""
+    if p.startswith("/home/"):
+        host = " · hpc"
+        parts = p.split("/")
+        # /home/s/st/<user>/<project>
+        rest = parts[5:] if len(parts) > 5 else []
+        name = rest[0] if rest else "~"
+        return (name + host, p, is_wt)
+    if p == HOME:
+        return ("~ home", p, is_wt)
+    m = re.search(r"/Documents/Codex/[^/]+/([^/]+)(?:/([^/]+))?", p)
+    if m:
+        slug = m.group(2) or m.group(1)
+        return (slug + " · codex", p, is_wt)
+    if p.startswith(HOME + "/"):
+        rel = p[len(HOME) + 1 :]
+        if rel.startswith("Library/Application Support/Claude"):
+            return ("claude scratch", p, is_wt)
+        if rel.startswith("Downloads/"):
+            return ("downloads/" + rel.split("/")[1], p, is_wt)
+        segs = rel.split("/")
+        name = f"{segs[0]}/{segs[1]}" if segs[0] in CONTAINER_DIRS and len(segs) > 1 else segs[0]
+        return (name, p, is_wt)
+    return (p.rsplit("/", 1)[-1], p, is_wt)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", type=Path, default=DEFAULT_DB)
+    ap.add_argument("--out", type=Path, default=HERE / "data.json")
+    ap.add_argument("--tz", default="America/Los_Angeles")
+    args = ap.parse_args()
+
+    tz = ZoneInfo(args.tz)
+    con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+
+    tasks: dict[tuple[str, str], str] = {}
+    try:
+        for r in con.execute("SELECT session_id, provider, task_category FROM session_classifications"):
+            tasks[(r["session_id"], r["provider"])] = r["task_category"]
+        for r in con.execute("SELECT session_id, provider, task_category FROM session_overrides"):
+            tasks[(r["session_id"], r["provider"])] = r["task_category"]
+    except sqlite3.OperationalError:
+        pass
+
+    daily = defaultdict(lambda: [0, 0, 0, 0, 0.0, 0])  # in, out, cw, cr, cost, req
+    hourly = defaultdict(lambda: [0, 0.0, 0])  # tokens, cost, req
+    sessions: dict[tuple[str, str], dict] = {}
+    models: dict[str, dict] = {}
+    proj_idx: dict[str, int] = {}
+    proj_cache: dict[str | None, tuple[str, str, bool]] = {}
+    fixed_inclusive = 0
+
+    q = """SELECT provider, model, session_id, project_path, timestamp_start, timestamp_end,
+                  local_date, input_tokens, output_tokens, cache_creation_tokens,
+                  cache_read_tokens, reasoning_tokens, total_tokens, request_count,
+                  estimated_cost_usd
+           FROM usage_events ORDER BY timestamp_start, id"""
+    n = 0
+    for r in con.execute(q):
+        n += 1
+        prov = r["provider"]
+        model = r["model"] or "unknown"
+        fam = family_of(model)
+        i = r["input_tokens"] or 0
+        o = r["output_tokens"] or 0
+        cw = r["cache_creation_tokens"] or 0
+        cr = r["cache_read_tokens"] or 0
+        rt = r["reasoning_tokens"] or 0
+        # Older Codex rows were stored with OpenAI semantics: cached tokens are a
+        # subset of input (total = input + output). Make input exclusive so that
+        # input + output + cache_write + cache_read never double counts.
+        if cr and cr <= i and r["total_tokens"] in (i + o, i + o + rt):
+            i -= cr
+            fixed_inclusive += 1
+        tot = i + o + cw + cr
+        cost = r["estimated_cost_usd"] or 0.0
+        req = r["request_count"] or 1
+        date = r["local_date"]
+
+        try:
+            ts = datetime.fromisoformat(r["timestamp_start"].replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=UTC)
+            lt = ts.astimezone(tz)
+            hour_key = (lt.date().isoformat(), lt.hour)
+            iso_local = lt.isoformat(timespec="minutes")
+        except (ValueError, AttributeError):
+            hour_key = None
+            iso_local = None
+
+        models.setdefault(model, {"model": model, "family": fam})
+        if r["project_path"] not in proj_cache:
+            proj_cache[r["project_path"]] = normalize_project(r["project_path"])
+        pname, cpath, is_wt = proj_cache[r["project_path"]]
+        pi = proj_idx.setdefault(pname, len(proj_idx))
+
+        sid = r["session_id"] or f"nosession:{prov}:{date}"
+        s = sessions.get((sid, prov))
+        if s is None:
+            s = sessions[(sid, prov)] = {
+                "id": sid, "provider": prov, "worktree": False,
+                "start": iso_local, "end": iso_local, "date": date,
+                "in": 0, "out": 0, "cw": 0, "cr": 0, "cost": 0.0, "req": 0, "unpriced": 0,
+                "_models": defaultdict(float), "_proj": defaultdict(float), "_fams": defaultdict(float),
+                "task": tasks.get((sid, prov), "unclassified"),
+            }
+        weight = cost or tot * 1e-9  # unpriced rows still count, just lightly
+        s["in"] += i
+        s["out"] += o
+        s["cw"] += cw
+        s["cr"] += cr
+        s["cost"] += cost
+        s["req"] += req
+        if not cost and tot:
+            s["unpriced"] += tot
+        s["_models"][model] += weight
+        s["_proj"][(pi, cpath)] += weight
+        s["_fams"][fam] += cost
+        s["worktree"] = s["worktree"] or is_wt
+        if iso_local:
+            if not s["start"] or iso_local < s["start"]:
+                s["start"] = iso_local
+                s["date"] = date
+            if not s["end"] or iso_local > s["end"]:
+                s["end"] = iso_local
+
+        # Each event keeps its own project, so per-project totals are exact.
+        d = daily[(date, prov, model, pi)]
+        for k, v in enumerate((i, o, cw, cr, cost, req)):
+            d[k] += v
+        if hour_key:
+            h = hourly[(*hour_key, prov, pi, fam)]
+            for k, v in enumerate((tot, cost, req)):
+                h[k] += v
+
+    sess_out = []
+    for s in sessions.values():
+        ms = s.pop("_models")
+        top = max(ms.items(), key=lambda kv: kv[1])[0]
+        projs = s.pop("_proj")
+        (main_pi, main_path) = max(projs.items(), key=lambda kv: kv[1])[0]
+        fams = s.pop("_fams")
+        s["model"] = top
+        s["family"] = family_of(top)
+        s["models"] = len(ms)
+        s["project"] = main_pi
+        s["path"] = main_path
+        s["projects"] = sorted({k[0] for k in projs})
+        s["fams"] = {f: round(c, 4) for f, c in fams.items()}
+        s["cost"] = round(s["cost"], 4)
+        sess_out.append(s)
+    sess_out.sort(key=lambda s: s["start"] or "")
+
+    out = {
+        "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
+        "timezone": args.tz,
+        "events": n,
+        "plans": PLANS,
+        "models": sorted(models.values(), key=lambda m: m["model"]),
+        "projects": list(proj_idx),
+        # [date, provider, model, project_idx, in, out, cw, cr, cost, req]
+        "daily": [[*k, *v[:4], round(v[4], 4), v[5]] for k, v in sorted(daily.items())],
+        # [date, hour, provider, project_idx, family, tokens, cost, req]
+        "hourly": [[*k, v[0], round(v[1], 4), v[2]] for k, v in sorted(hourly.items())],
+        "sessions": sess_out,
+    }
+    args.out.write_text(json.dumps(out, separators=(",", ":")))
+    print(f"wrote {args.out} — {n} events ({fixed_inclusive} codex rows de-duplicated), "
+          f"{len(sess_out)} sessions, {len(out['daily'])} day×model rows")
+
+
+if __name__ == "__main__":
+    main()
