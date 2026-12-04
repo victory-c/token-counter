@@ -90,10 +90,14 @@ class OpenCodeAdapter(ProviderAdapter):
         connection: sqlite3.Connection | None = None
         try:
             connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            # json_extract raises "malformed JSON" on a bad row, which would
+            # abort the whole query. CASE is evaluated lazily, so invalid rows
+            # are skipped instead of hiding every other message.
             rows = connection.execute(
                 "SELECT m.id, m.session_id, m.data, s.directory FROM message m "
                 "LEFT JOIN session s ON s.id = m.session_id "
-                "WHERE json_extract(m.data, '$.role') = 'assistant' ORDER BY m.time_created, m.id"
+                "WHERE CASE WHEN json_valid(m.data) THEN json_extract(m.data, '$.role') END = 'assistant' "
+                "ORDER BY m.time_created, m.id"
             ).fetchall()
         except sqlite3.Error:
             return []
@@ -143,6 +147,11 @@ class OpenCodeAdapter(ProviderAdapter):
         if base_total + reasoning == 0:
             return None  # errored call that never reached the model
 
+        # Is reasoning already inside tokens.output? ``total`` decides when it is
+        # present: it equals input+output+cache only if output already holds
+        # reasoning. Without ``total`` we fall back on the source format: legacy
+        # JSON files predate the subtraction (reasoning included), while DB rows
+        # come from builds that subtract it (reasoning excluded, so add it back).
         output_has_reasoning = is_json
         reported_total = tokens.get("total")
         if isinstance(reported_total, (int, float)):

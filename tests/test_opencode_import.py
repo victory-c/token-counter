@@ -145,3 +145,37 @@ def test_opencode_missing_db_yields_nothing(tmp_app_config, tmp_path):
     adapter = _adapter(cfg, tmp_path)
     src = DiscoveredSource(provider="opencode", path=tmp_path / "opencode.db", kind="opencode_sqlite", exists=False)
     assert list(adapter.parse(src, APRIL)) == []
+
+
+def test_opencode_bad_json_row_does_not_hide_db(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    db = _make_db(tmp_path / "opencode.db", [_msg("msg_ok", "ses_1", tokens=_tokens(10, 5))])
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO message VALUES ('msg_bad', 'ses_1', ?, ?, '{not json')", (T0, T0))
+    con.execute("INSERT INTO message VALUES ('msg_null', 'ses_1', ?, ?, NULL)", (T0, T0))
+    con.commit()
+    con.close()
+    adapter = _adapter(cfg, tmp_path)
+    [e] = adapter.parse(adapter.discover()[0], APRIL)
+    assert e.total_tokens == 15
+
+
+def test_opencode_db_row_without_total_adds_reasoning_to_output(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    # DB rows come from builds that subtract reasoning from output; with no
+    # total to check against, reasoning is added back.
+    _make_db(tmp_path / "opencode.db", [_msg("msg_a", "ses_1", tokens=_tokens(10, 20, reasoning=5))])
+    adapter = _adapter(cfg, tmp_path)
+    [e] = adapter.parse(adapter.discover()[0], APRIL)
+    assert (e.output_tokens, e.reasoning_tokens, e.total_tokens) == (25, 5, 35)
+
+
+def test_opencode_total_proves_reasoning_already_in_output(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    _make_db(
+        tmp_path / "opencode.db",
+        [_msg("msg_a", "ses_1", tokens=_tokens(10, 20, reasoning=5, total=30))],
+    )
+    adapter = _adapter(cfg, tmp_path)
+    [e] = adapter.parse(adapter.discover()[0], APRIL)
+    assert (e.output_tokens, e.reasoning_tokens, e.total_tokens) == (20, 5, 30)
