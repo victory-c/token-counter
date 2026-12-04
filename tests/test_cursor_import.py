@@ -68,3 +68,62 @@ def test_cursor_import_hashes_project_paths_without_storing_raw_path(tmp_app_con
     assert events
     assert {e.project_path for e in events} == {None}
     assert all(e.project_hash for e in events)
+
+
+OLD_HEADER = (
+    "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),"
+    "Cache Read,Output Tokens,Total Tokens,Cost\n"
+)
+NEW_HEADER = (
+    "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),"
+    "Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n"
+)
+
+
+def _parse_dir(cfg, folder: Path, start=date(2026, 3, 1), end=date(2026, 3, 31)):
+    pcfg = ProviderConfig(enabled=True, source="manual_import", import_dir=str(folder))
+    adapter = CursorAdapter(cfg, pcfg)
+    src = DiscoveredSource(provider="cursor", path=folder, kind="manual_import_dir", exists=True)
+    return list(adapter.parse(src, DateRange(start=start, end=end)))
+
+
+def test_cursor_overlapping_exports_share_event_ids(tmp_app_config, tmp_path):
+    cfg, _ = tmp_app_config
+    folder = tmp_path / "cursor"
+    folder.mkdir()
+    # Older export: taken while request B was still running (partial tokens),
+    # and shows "Included" where the newer export shows a price.
+    (folder / "usage-events-2026-03-10.csv").write_text(
+        OLD_HEADER
+        + "2026-03-09T10:00:00.100Z,Included,model-x,Yes,0,100,1000,10,1110,Included\n"
+        + "2026-03-10T08:00:00.200Z,Included,model-x,No,0,50,200,5,255,Included\n"
+    )
+    # Newer export repeats A and B (final numbers) and adds C plus two
+    # distinct requests that share a timestamp and model.
+    (folder / "usage-events-2026-03-20.csv").write_text(
+        NEW_HEADER
+        + "2026-03-20T09:00:00.000Z,,,Included,model-y,No,0,7,0,3,10,Included\n"
+        + "2026-03-20T09:00:00.000Z,,,Included,model-y,No,0,9,0,4,13,Included\n"
+        + "2026-03-15T12:00:00.000Z,,,Included,Auto,No,0,1,2,3,6,Included\n"
+        + "2026-03-10T08:00:00.200Z,,,Included,model-x,No,0,80,900,20,1000,Included\n"
+        + "2026-03-09T10:00:00.100Z,,,Included,model-x,Yes,0,100,1000,10,1110,0.42\n"
+    )
+
+    events = _parse_dir(cfg, folder)
+    by_file: dict[str, dict[str, object]] = {}
+    for e in events:
+        by_file.setdefault(Path(e.source_path).name, {})[e.id] = e
+
+    old = by_file["usage-events-2026-03-10.csv"]
+    new = by_file["usage-events-2026-03-20.csv"]
+    assert set(old) <= set(new)
+    assert len(new) == 5  # same-timestamp requests stay distinct
+    # Dedupe by id (the ledger upserts): the newer export wins, totals are final.
+    merged = {e.id: e for e in events}
+    assert len(merged) == 5
+    assert sum(e.total_tokens for e in merged.values()) == 1110 + 1000 + 6 + 10 + 13
+
+    # Stable across rescans and independent of the scanned range.
+    assert [e.id for e in _parse_dir(cfg, folder)] == [e.id for e in events]
+    narrow = _parse_dir(cfg, folder, start=date(2026, 3, 20), end=date(2026, 3, 20))
+    assert {e.id for e in narrow} == {e.id for e in events if e.timestamp_start.day == 20}
