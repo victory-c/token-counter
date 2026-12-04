@@ -27,6 +27,9 @@ from .base import DiscoveredSource, ProviderAdapter
 COWORK_KIND = "cowork_sessions_dir"
 COWORK_DIR_NAME = "local-agent-mode-sessions"
 COWORK_FALLBACK = f"~/Library/Application Support/Claude/{COWORK_DIR_NAME}"
+# Overrides the probed Cowork root; set it empty (or to off/0/false/no) to turn
+# the extra source off without disabling claude_code.
+COWORK_ENV = "TOKENBURN_CLAUDE_COWORK_DIR"
 
 
 class ClaudeCodeAdapter(ProviderAdapter):
@@ -47,16 +50,18 @@ class ClaudeCodeAdapter(ProviderAdapter):
         chosen = existing or candidates[:1]
         # Cowork sessions are an extra source. A configured path named
         # local-agent-mode-sessions is used as one; otherwise the desktop app's
-        # default location is probed and added only when it exists.
-        if not any(p.name == COWORK_DIR_NAME for p in chosen):
-            cowork = Path(COWORK_FALLBACK).expanduser()
-            if cowork.is_dir():
+        # location (or $TOKENBURN_CLAUDE_COWORK_DIR) is added when it exists.
+        cowork_dirs = [p for p in chosen if p.name == COWORK_DIR_NAME]
+        if not cowork_dirs:
+            cowork = _cowork_root()
+            if cowork is not None and cowork.is_dir() and cowork not in chosen:
                 chosen.append(cowork)
+                cowork_dirs.append(cowork)
         return [
             DiscoveredSource(
                 provider=self.id,
                 path=p,
-                kind=COWORK_KIND if p.name == COWORK_DIR_NAME else "local_jsonl_dir",
+                kind=COWORK_KIND if p in cowork_dirs else "local_jsonl_dir",
                 exists=p.exists() and p.is_dir(),
             )
             for p in chosen
@@ -148,6 +153,15 @@ class ClaudeCodeAdapter(ProviderAdapter):
                     source_parser="claude_native_jsonl",
                     confidence=Confidence.EXACT_FROM_LOCAL_LOG,
                 )
+
+
+def _cowork_root() -> Path | None:
+    raw = os.environ.get(COWORK_ENV)
+    if raw is None:
+        raw = COWORK_FALLBACK
+    elif raw.strip().lower() in {"", "0", "off", "false", "no"}:
+        return None
+    return Path(raw).expanduser()
 
 
 def _cowork_project_dirs(root: Path) -> list[Path]:

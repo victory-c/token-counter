@@ -4,7 +4,9 @@ import json
 from datetime import date
 from pathlib import Path
 
-from tokenburn.adapters.claude_code import COWORK_KIND, ClaudeCodeAdapter
+import pytest
+
+from tokenburn.adapters.claude_code import COWORK_ENV, COWORK_KIND, ClaudeCodeAdapter
 from tokenburn.config import ProviderConfig
 from tokenburn.models import DateRange
 from tokenburn.util.hashing import event_id
@@ -51,6 +53,7 @@ def _cowork_tree(home: Path) -> Path:
 def test_discover_adds_cowork_root_when_present(monkeypatch, tmp_path, tmp_app_config):
     cfg, _ = tmp_app_config
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv(COWORK_ENV)
     monkeypatch.setenv("HOME", str(tmp_path))
     root = _cowork_tree(tmp_path)
 
@@ -63,6 +66,7 @@ def test_discover_adds_cowork_root_when_present(monkeypatch, tmp_path, tmp_app_c
 
 def test_discover_skips_cowork_root_when_missing(monkeypatch, tmp_path, tmp_app_config):
     cfg, _ = tmp_app_config
+    monkeypatch.delenv(COWORK_ENV)
     monkeypatch.setenv("HOME", str(tmp_path))
     pcfg = ProviderConfig(enabled=True, source="local_jsonl", paths=[])
     assert not [s for s in ClaudeCodeAdapter(cfg, pcfg).discover() if s.kind == COWORK_KIND]
@@ -87,3 +91,38 @@ def test_cowork_parse_reads_transcripts_not_audit(monkeypatch, tmp_path, tmp_app
     assert last_a.total_tokens == 10 + 50 + 100 + 1000
     assert last_a.session_id == "sess-cowork-1"
     assert last_a.project_path.endswith("local_fake1/outputs")
+
+
+@pytest.mark.parametrize("value", ["", "off", "0", "false", "No"])
+def test_cowork_env_turns_source_off(monkeypatch, tmp_path, tmp_app_config, value):
+    cfg, _ = tmp_app_config
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(COWORK_ENV, value)
+    _cowork_tree(tmp_path)
+    pcfg = ProviderConfig(enabled=True, source="local_jsonl", paths=[str(tmp_path / "nope")])
+    assert not [s for s in ClaudeCodeAdapter(cfg, pcfg).discover() if s.kind == COWORK_KIND]
+
+
+def test_cowork_env_overrides_root(monkeypatch, tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    root = _cowork_tree(tmp_path)
+    moved = root.rename(tmp_path / "custom-cowork")
+    monkeypatch.setenv(COWORK_ENV, str(moved))
+    pcfg = ProviderConfig(enabled=True, source="local_jsonl", paths=[str(tmp_path / "nope")])
+    adapter = ClaudeCodeAdapter(cfg, pcfg)
+
+    [src] = [s for s in adapter.discover() if s.kind == COWORK_KIND]
+
+    assert src.path == moved
+    assert {e.id for e in adapter.parse(src, RANGE)} == {
+        event_id("claude_code", "msg_a"),
+        event_id("claude_code", "msg_b"),
+    }
+
+
+def test_test_suite_never_sees_real_cowork_root(tmp_app_config):
+    # The autouse conftest fixture keeps fixture-only scans hermetic.
+    cfg, _ = tmp_app_config
+    pcfg = ProviderConfig(enabled=True, source="local_jsonl", paths=[])
+    assert not [s for s in ClaudeCodeAdapter(cfg, pcfg).discover() if s.kind == COWORK_KIND]
