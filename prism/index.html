@@ -213,6 +213,19 @@ mark, .mk {
 .delta.dn { color: hsl(var(--green-x)); background: hsla(var(--green-t), .2); }
 .delta.flat { color: var(--text-faint); background: var(--hover); }
 
+.plans { padding: 4px 16px; }
+.plan { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr) 92px; grid-template-areas: "n m r"; gap: 18px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); }
+.plan > .n { grid-area: n; } .plan > .m { grid-area: m; } .plan > .r { grid-area: r; }
+.plan .cap { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-muted); margin-bottom: 4px; }
+.plan:first-child { border-top: 0; }
+.plan .pn { font-weight: 600; }
+.plan .k { font-size: 12.5px; color: var(--text-muted); }
+.plan .r { text-align: right; }
+.plan .bign { font: 600 22px/1.15 var(--font-mono); color: hsl(var(--x)); }
+.plan .meter { background: hsla(var(--tn), .14); }
+.plan .meter > i { background: hsl(var(--x)); }
+.plans { container-type: inline-size; }
+@container (max-width: 560px) { .plan { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "n r" "m m"; gap: 8px 12px; } }
 .wide-callout { margin-top: 12px; display: grid; grid-template-columns: auto 1fr auto; gap: 18px; align-items: center; }
 .meter { height: 10px; border-radius: 99px; background: hsla(var(--tn), .08); position: relative; overflow: hidden; }
 .meter > i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: hsl(var(--t)); }
@@ -397,6 +410,7 @@ td.trunc { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
     <button class="rbtn" data-goto="projects" title="Projects"><svg class="i" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></button>
     <button class="rbtn" data-goto="sessions" title="Sessions"><svg class="i" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/></svg></button>
     <button class="rbtn" data-goto="rhythm" title="Rhythm"><svg class="i" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
+    <button class="rbtn" data-goto="spend" title="Spend"><svg class="i" viewBox="0 0 24 24"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></button>
     <div class="sp"></div>
     <button class="rbtn" data-ribbon="right" title="Toggle right sidebar" aria-label="Toggle right sidebar"><svg class="i" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg></button>
     <button class="rbtn" data-open-style title="Style settings" aria-label="Style settings"><svg class="i" viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.12a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg></button>
@@ -543,7 +557,7 @@ const FAM = {
   haiku:  { label: "Haiku",    hue: "mint" },
   gpt:    { label: "GPT · Codex", hue: "green" },
   gemini: { label: "Gemini",   hue: "cyan" },
-  cursor: { label: "Cursor",   hue: "orange" },
+  cursor: { label: "Cursor · Grok", hue: "orange" },
   open:   { label: "Qwen · GLM · DeepSeek", hue: "red" },
   local:  { label: "Local / OSS", hue: "yellow" },
   other:  { label: "Other",    hue: "grey" },
@@ -558,6 +572,7 @@ const PROV = {
   copilot:     { label: "GitHub Copilot", hue: "mint" },
   continue:    { label: "Continue",    hue: "yellow" },
   opencode:    { label: "OpenCode",    hue: "pink" },
+  grok:        { label: "Grok (xAI)",  hue: "grey" },
 };
 const TASK_HUE = { feature_implementation: "purple", bug_fix: "red", debugging: "orange", code_review: "blue", planning_design: "cyan",
   research: "mint", extraction: "yellow", summarization: "green", unclassified: "grey" };
@@ -600,7 +615,7 @@ const S = {
 const RANGES = [["7d", 7], ["30d", 30], ["90d", 90], ["1y", 365], ["all", 0]];
 const TABS = [
   ["overview", "Overview", I.act], ["models", "Models", I.cpu], ["projects", "Projects", I.folder],
-  ["sessions", "Sessions", I.file], ["rhythm", "Rhythm", I.cal],
+  ["sessions", "Sessions", I.file], ["rhythm", "Rhythm", I.cal], ["spend", "Spend", I.dollar],
 ];
 
 function bounds() {
@@ -930,29 +945,168 @@ function viewOverview() {
   $("#note").querySelector("[data-goto2]").onclick = () => setState({ tab: "projects" });
   return t;
 }
-function planCallout() {
-  const out = [];
-  for (const p of D.plans || []) {
-    const ad = parseD(ANCHOR), rd = p.renew_day;
-    const renewal = (y, m) => { const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(rd, dim))); };
-    let s = renewal(ad.getUTCFullYear(), ad.getUTCMonth());
-    if (s > ad) s = renewal(ad.getUTCFullYear(), ad.getUTCMonth() - 1);
-    const e = renewal(s.getUTCFullYear(), s.getUTCMonth() + 1), cs = isoD(s);
-    const len = Math.round((e - s) / DAY), el = diffD(cs, ANCHOR) + 1;
-    const inCycle = D.daily.filter(r => r[1] === p.provider && r[0] >= cs && r[0] <= ANCHOR);
-    const spend = inCycle.reduce((x, r) => x + r[8], 0);
-    // pace from complete days only; today is still running
-    const fullDays = PARTIAL && el > 1 ? el - 1 : el;
-    const fullSpend = PARTIAL && el > 1 ? inCycle.filter(r => r[0] < ANCHOR).reduce((x, r) => x + r[8], 0) : spend;
-    const mult = spend / p.usd_per_month, proj = fullSpend / fullDays * len;
-    out.push(`<div class="callout wide-callout" data-h="${T.accent}">
-      <div><div class="ct">${I.zap}${esc(p.name)} · cycle</div><div class="k mono" style="margin-top:2px">${niceD(cs)} → ${niceD(isoD(new Date(e - DAY)))} · day ${el}/${len}</div></div>
-      <div><div class="meter" title="${fmtPct(el / len)} of the cycle elapsed"><i style="width:${(el / len * 100).toFixed(1)}%"></i></div>
-        <div class="k" style="margin-top:6px">${fmtUSD(spend)} used so far · on pace for <b class="mono" style="color:var(--text-normal)">${fmtUSD(proj)}</b> by renewal</div></div>
-      <div style="text-align:right"><div class="bign">${mult.toFixed(1)}×</div><div class="k">of the ${fmtUSD(p.usd_per_month)} plan</div></div>
-    </div>`);
+// Which daily rows a subscription covers. Regexes come from build_data PLANS.
+function planMatcher(p) {
+  const rx = k => p[k] ? new RegExp(p[k], "i") : null;
+  const mr = rx("models"), pr = rx("projects"), xr = rx("exclude_projects");
+  const provs = new Set(p.providers || (p.provider ? [p.provider] : []));
+  return r => provs.has(r[1]) && (!mr || mr.test(r[2])) &&
+    (!pr || pr.test(D.projects[r[3]] || "")) && (!xr || !xr.test(D.projects[r[3]] || ""));
+}
+// The cycle containing `iso` for a plan that renews on day rd of each month.
+function planCycle(rd, iso) {
+  const ad = parseD(iso);
+  const renewal = (y, m) => { const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return new Date(Date.UTC(y, m, Math.min(rd, dim))); };
+  let s = renewal(ad.getUTCFullYear(), ad.getUTCMonth());
+  if (s > ad) s = renewal(ad.getUTCFullYear(), ad.getUTCMonth() - 1);
+  const e = renewal(s.getUTCFullYear(), s.getUTCMonth() + 1);
+  return { s: isoD(s), e: isoD(new Date(e - DAY)), len: Math.round((e - s) / DAY) };
+}
+function planStats(p) {
+  const m = planMatcher(p), c = planCycle(p.renew_day || 1, ANCHOR);
+  const el = diffD(c.s, ANCHOR) + 1;
+  let spend = 0, full = 0, tok = 0;
+  for (const r of D.daily) if (r[0] >= c.s && r[0] <= ANCHOR && m(r)) {
+    spend += r[8]; tok += r[4] + r[5] + r[6] + r[7]; if (!PARTIAL || r[0] < ANCHOR || el === 1) full += r[8];
   }
-  return out.join("");
+  // pace from complete days only; today is still running
+  const fullDays = PARTIAL && el > 1 ? el - 1 : el;
+  const prev = planCycle(p.renew_day || 1, addD(c.s, -1));
+  let last = 0; for (const r of D.daily) if (r[0] >= prev.s && r[0] <= prev.e && m(r)) last += r[8];
+  return { c, el, spend, tok, proj: full / fullDays * c.len, last, mult: spend / p.usd_per_month };
+}
+function planCallout() {
+  const plans = D.plans || [];
+  if (!plans.length) return "";
+  const st = plans.map(p => ({ p, ...planStats(p) }));
+  const mine = st.filter(x => x.p.paid_by === "you");
+  const pay = mine.reduce((a, x) => a + x.p.usd_per_month, 0), mineUse = mine.reduce((a, x) => a + x.spend, 0);
+  const allUse = st.reduce((a, x) => a + x.spend, 0);
+  const price = v => Number.isInteger(v) ? fmtUSD(v) : "$" + v.toFixed(2);
+  const rows = st.map(x => {
+    const p = x.p, you = p.paid_by === "you", hue = you ? T.accent : "grey";
+    const payer = you ? "you pay" : p.paid_by === "not billed" ? "not billed to you" : `paid by ${esc(p.paid_by)}`;
+    // pace needs a few complete days before it means anything
+    const unpriced = !x.spend && x.tok > 0;
+    const pace = x.el >= 4 ? `pace <b class="mono">${fmtUSD(x.proj)}</b>` : "pace after day 3";
+    return `<div class="plan" data-h="${hue}">
+      <div class="n"><div class="pn">${esc(p.name)}</div><div class="k">${price(p.usd_per_month)}/mo${p.list_usd_per_month && p.list_usd_per_month !== p.usd_per_month ? ` (list ${price(p.list_usd_per_month)})` : ""} · ${payer}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>
+      <div class="m"><div class="cap"><span>billing cycle · day ${x.el} of ${x.c.len}</span><span class="mono">${niceD(x.c.s)} → ${niceD(x.c.e)}</span></div>
+        <div class="meter" title="${fmtPct(x.el / x.c.len)} of the billing cycle has passed"><i style="width:${(x.el / x.c.len * 100).toFixed(1)}%"></i></div>
+        <div class="k" style="margin-top:6px">${unpriced ? `<b class="mono">${fmtTok(x.tok)}</b> tokens so far · no public API price for these models` : `<b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}`}</div></div>
+      <div class="r"><div class="bign">${unpriced ? fmtTok(x.tok) : x.mult.toFixed(1) + "×"}</div><div class="k">${unpriced ? "tokens" : you ? "of what you pay" : "of list price"}</div></div>
+    </div>`;
+  }).join("");
+  const top = mine.slice().sort((a, b) => b.spend - a.spend)[0];
+  const share = top && mineUse ? top.spend / mineUse : 0;
+  return `<h2 data-ol="Subscriptions">Subscriptions</h2>
+  <p class="lede">So far in each plan's current cycle, <b>${fmtUSD(allUse)}</b> of API-equivalent usage ran on subscriptions. <b>${fmtUSD(mineUse)}</b> of it was on the plans you pay <b>${fmtUSD(pay)}</b>/mo for${top && share > .8 ? `, almost all on ${esc(top.p.name)}` : ""}. Cycles start on different days, so compare each row against its own cycle.</p>
+  <div class="card plans">${rows}</div>`;
+}
+/* ---------- Spend: what was actually billed, from ~/.tokenburn/subscriptions.yaml ---------- */
+const VENDOR_HUE = { Anthropic: "orange", OpenAI: "green", Google: "blue", xAI: "pink", Cursor: "cyan", GitHub: "purple" };
+const vhue = v => VENDOR_HUE[v] || "grey";
+const ym = iso => iso.slice(0, 7);
+const ymLabel = k => `${MON[+k.slice(5) - 1]} ${k.slice(0, 4)}`;
+function monthKeys(a, b) { const out = []; let [y, m] = a.split("-").map(Number); const [y2, m2] = b.split("-").map(Number);
+  while (y < y2 || (y === y2 && m <= m2)) { out.push(`${y}-${String(m).padStart(2, "0")}`); if (++m > 12) { m = 1; y++; } } return out; }
+function spendBars(el, months) {
+  const vendors = [...new Set(months.flatMap(o => Object.keys(o.v)))];
+  const mx = Math.max(...months.map(o => o.paid), 1), nice = niceMax(mx), ticks = 4;
+  const W = Math.max(320, el.clientWidth || 800), H = 210, L = 46, R = 6, Tp = 8, B = 22;
+  const iw = W - L - R, ih = H - Tp - B, n = months.length, bw = iw / n, gap = Math.min(10, bw * .3);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Subscription charges by month"><g class="grid axis">`;
+  for (let i = 0; i <= ticks; i++) { const y = Tp + ih - ih * i / ticks; s += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text x="${L - 8}" y="${y + 3.5}" text-anchor="end">${fmtUSD(nice * i / ticks, true)}</text>`; }
+  s += `</g><g>`;
+  months.forEach((o, i) => {
+    let y = Tp + ih; const x = L + i * bw + gap / 2, w = Math.max(1, bw - gap);
+    vendors.forEach(v => { const val = o.v[v] || 0; if (!val) return; const hh = val / nice * ih; y -= hh;
+      s += `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${Math.max(.5, hh - .6).toFixed(2)}" rx="2" fill="${hsl(vhue(v), "t", .9)}"/>`; });
+    if (!o.paid && o.free) s += `<rect x="${x.toFixed(2)}" y="${(Tp + ih - 2).toFixed(2)}" width="${w.toFixed(2)}" height="2" rx="1" fill="${hsl("grey", "t")}"/>`;
+    s += `<rect class="hit" data-i="${i}" x="${L + i * bw}" y="${Tp}" width="${bw}" height="${ih}" fill="transparent"/>`;
+    s += `<text class="lbl" x="${x + w / 2}" y="${H - 6}" text-anchor="middle">${MON[+o.k.slice(5) - 1]}</text>`;
+  });
+  el.innerHTML = s + `</g></svg>`;
+  el.querySelectorAll(".hit").forEach(r => {
+    r.onmouseenter = r.onmousemove = e => { const o = months[+r.dataset.i];
+      const lines = o.items.map(c => `<div class="tr2"><span class="dot" style="background:${hsl(vhue(c.vendor), "x")}"></span><span>${esc(c.plan)}</span><span class="v">${c.usd ? fmtUSD(c.usd) : "free"}</span></div>`).join("");
+      showTip(e, `<div class="tt">${ymLabel(o.k)}</div>${lines || '<div class="faint">No charges</div>'}<div class="tot"><span>Paid</span><span>${fmtUSD(o.paid)}</span></div><div class="tr2 faint"><span></span><span>API-equivalent used</span><span class="v">${fmtUSD(o.use)}</span></div>`); };
+    r.onmouseleave = hideTip;
+  });
+  return vendors;
+}
+// Console API credits bundled with a plan (e.g. $200/mo with Claude Ultra). Spend is
+// list cost per UTC day; a day is counted in the grant that was live after it
+// started, so the grant day itself still belongs to the previous grant.
+function creditSection() {
+  const A = D.api_credits; if (!A || !(A.grants || []).length) return "";
+  const spent = g => A.daily.filter(d => d.date > g.granted && d.date <= g.expires).reduce((s2, d) => s2 + d.usd, 0);
+  const plan = A.grants.filter(g => /ultra|max|team/i.test(g.name)).sort((x, y) => y.granted.localeCompare(x.granted));
+  const live = plan.find(g => g.granted <= ANCHOR && ANCHOR < g.expires);
+  const rows = plan.map(g => {
+    const used = live === g && g.remaining != null ? g.usd - g.remaining : Math.min(g.usd, spent(g));
+    const raw = spent(g), until = addD(g.expires, -1), isLive = live === g;
+    const status = isLive ? `${diffD(ANCHOR, until)} days left` : used >= g.usd - .5 ? "fully used" : `${fmtUSD(g.usd - used)} expired unused`;
+    return `<div class="plan" data-h="${isLive ? T.accent : used >= g.usd - .5 ? "green" : "grey"}">
+      <div class="n"><div class="pn">${esc(g.name)}</div><div class="k mono">${niceD(g.granted)} → ${niceD(until)}</div></div>
+      <div class="m"><div class="cap"><span>credit used</span><span>${status}</span></div>
+        <div class="meter"><i style="width:${Math.min(100, used / g.usd * 100).toFixed(1)}%"></i></div>
+        <div class="k" style="margin-top:6px"><b class="mono">${fmtUSD(used)}</b> of ${fmtUSD(g.usd)}${raw > g.usd + .5 ? ` · API spend that cycle ${fmtUSD(raw)}, the rest from other credits` : ""}</div></div>
+      <div class="r"><div class="bign">${fmtPct(used / g.usd)}</div><div class="k">used</div></div></div>`; }).join("");
+  const other = A.grants.filter(g => !plan.includes(g) && g.remaining);
+  const lede = live ? `This cycle's <b>${fmtUSD(live.usd)}</b> ${esc(live.name)} has <b>${fmtUSD(live.remaining ?? live.usd - spent(live))}</b> left and expires on <b>${niceD(addD(live.expires, -1))}</b>. It does not roll over.` : "";
+  return `<h2 data-ol="API credits">API credits <span class="aside faint">${esc(A.vendor || "")} Console</span></h2>
+    <p class="lede" style="margin-top:0">${lede}${other.length ? ` Other credit still available: ${other.map(g => `${fmtUSD(g.remaining)} ${esc(g.name.toLowerCase())}`).join(", ")}.` : ""}</p>
+    <div class="card plans">${rows}</div>`;
+}
+function viewSpend() {
+  const [a, b] = bounds(), t = sumRows(rowsIn(a, b));
+  const C = D.charges || [], P = D.pending || [], plans = D.plans || [];
+  if (!C.length) {
+    $("#note").innerHTML = `<h1>Spend</h1><p class="lede">No billing records yet. Add charges to <code>~/.tokenburn/subscriptions.yaml</code> and rebuild.</p>`;
+    return t;
+  }
+  const keys = monthKeys(ym(C[0].date), ym(ANCHOR));
+  const useBy = {}; for (const r of D.daily) { const k = ym(r[0]); useBy[k] = (useBy[k] || 0) + r[8]; }
+  const months = keys.map(k => { const items = C.filter(c => ym(c.date) === k), v = {};
+    for (const c of items) v[c.vendor] = (v[c.vendor] || 0) + c.usd;
+    return { k, items, v, paid: items.reduce((s2, c) => s2 + c.usd, 0), free: items.some(c => !c.usd), use: useBy[k] || 0 }; });
+  const paid = C.reduce((s2, c) => s2 + c.usd, 0), use = months.reduce((s2, o) => s2 + o.use, 0);
+  const byV = {}; for (const c of C) byV[c.vendor] = (byV[c.vendor] || 0) + c.usd;
+  const vlist = Object.entries(byV).sort((x, y) => y[1] - x[1]);
+  const thisM = months[months.length - 1], yr = ANCHOR.slice(0, 4);
+  const ytd = C.filter(c => c.date.startsWith(yr)).reduce((s2, c) => s2 + c.usd, 0);
+  const run = plans.filter(p => p.paid_by === "you").reduce((s2, p) => s2 + p.usd_per_month, 0);
+  const runPend = P.reduce((s2, p) => s2 + (p.usd_per_month || 0), 0);
+  const freeMonths = C.filter(c => !c.usd).length;
+  const others = plans.filter(p => p.paid_by !== "you");
+  const vendorLine = vlist.filter(([, v]) => v).map(([vn, v]) => `${mk(vn, vhue(vn), "sm")} ${fmtUSD(v)}`).join(" · ");
+  const mult = paid ? use / paid : 0;
+  $("#note").innerHTML = `<h1 data-ol="Spend">Spend</h1>
+    <p class="lede">Since <b>${ymLabel(keys[0])}</b> you have paid <b>${fmtUSD(paid)}</b> for AI subscriptions with receipts. Over the same months the ledger recorded <b>${fmtUSD(use)}</b> of API-equivalent usage across every tool, about <b>${mult.toFixed(0)}×</b> what you paid. This page ignores the date range above.</p>
+    <div class="callouts">
+      <div class="callout" data-h="${T.accent}"><div class="ct">${I.dollar}Paid to date</div><div class="big">${fmtUSD(paid)}</div><div class="sub"><span>${C.filter(c => c.usd).length} charges · ${freeMonths} free months</span></div></div>
+      <div class="callout" data-h="orange"><div class="ct">${I.cal}${yr} so far</div><div class="big">${fmtUSD(ytd)}</div><div class="sub"><span>${fmtUSD(thisM.paid)} in ${MON[+thisM.k.slice(5) - 1]}</span></div></div>
+      <div class="callout" data-h="blue"><div class="ct">${I.zap}Monthly run-rate</div><div class="big">${fmtUSD(run + runPend)}</div><div class="sub"><span>${fmtUSD(run)} with receipts${runPend ? ` + ${fmtUSD(runPend)} pending` : ""}</span></div></div>
+      <div class="callout" data-h="mint"><div class="ct">${I.layers}Value multiple</div><div class="big">${mult.toFixed(1)}×</div><div class="sub"><span>API-equivalent ÷ paid</span></div></div>
+    </div>
+    <h2 data-ol="By month">By month <span class="aside faint">charges by vendor</span></h2>
+    <div class="card"><div class="chart" id="spendBars"></div><div class="legend" id="spendLegend"></div></div>
+    <div class="tblwrap" style="margin-top:14px"><table><thead><tr><th>Month</th><th>Charges</th><th class="r">Paid</th><th class="r">API-equivalent used</th><th class="r">Multiple</th></tr></thead><tbody>
+    ${months.slice().reverse().map(o => `<tr><td class="mono">${ymLabel(o.k)}</td><td>${o.items.map(c => mk(c.plan + (c.usd ? "" : " · free"), c.usd ? vhue(c.vendor) : "grey", "sm")).join(" ") || '<span class="faint">none</span>'}</td><td class="r num">${fmtUSD(o.paid)}</td><td class="r num">${fmtUSD(o.use)}</td><td class="r num">${o.paid ? (o.use / o.paid).toFixed(1) + "×" : "—"}</td></tr>`).join("")}
+    </tbody></table></div>
+    <h2 data-ol="By vendor">By vendor</h2>
+    <p class="lede" style="margin-top:0">${vendorLine}${others.length ? `. Not paid by you: ${others.map(p => `${esc(p.name)} (${p.paid_by === "not billed" ? "not billed" : "paid by " + esc(p.paid_by)})`).join(", ")}` : ""}.</p>
+    ${creditSection()}
+    ${P.length ? `<h2 data-ol="Missing receipts">Missing receipts</h2>
+    <div class="card plans">${P.map(p => `<div class="plan" data-h="${p.usd_per_month ? vhue(p.vendor) : "grey"}"><div class="n"><div class="pn">${esc(p.plan)}</div><div class="k">${esc(p.vendor)}</div></div><div class="m"><div class="k">${esc(p.note || "")}</div></div><div class="r"><div class="bign">${p.usd_per_month ? fmtUSD(p.usd_per_month) : "$0"}</div><div class="k">per month</div></div></div>`).join("")}</div>` : ""}
+    <h2 data-ol="All charges">All charges</h2>
+    <div class="tblwrap"><table><thead><tr><th>Date</th><th>Vendor</th><th>Plan</th><th class="r">Amount</th><th>Note</th></tr></thead><tbody>
+    ${C.slice().reverse().map(c => `<tr><td class="mono">${esc(c.date)}</td><td>${mk(c.vendor, vhue(c.vendor), "sm")}</td><td>${esc(c.plan)}</td><td class="r num">${c.usd ? "$" + c.usd.toFixed(2) : "free"}</td><td class="muted">${esc(c.note || "")}${c.source === "user" ? `${c.note ? " · " : ""}no receipt yet` : ""}</td></tr>`).join("")}
+    </tbody></table></div>`;
+  const vs = spendBars($("#spendBars"), months);
+  $("#spendLegend").innerHTML = vs.map(v => mk(v, vhue(v), "sm")).join("");
+  return t;
 }
 function composition(t) {
   const tot = t.tok || 1;
@@ -1146,7 +1300,7 @@ function viewRhythm() {
 function render() {
   hideTip();
   renderTabs(); renderTree(); renderTags(); renderCal(); crumb();
-  const t = ({ overview: viewOverview, models: viewModels, projects: viewProjects, sessions: viewSessions, rhythm: viewRhythm }[S.tab])();
+  const t = ({ overview: viewOverview, models: viewModels, projects: viewProjects, sessions: viewSessions, rhythm: viewRhythm, spend: viewSpend }[S.tab])();
   wireNote(); renderDayBox(t); renderOutline();
   const [a, b] = bounds();
   $("#status").innerHTML = `<span><b>${fmtInt(sessionsIn().length)}</b> sessions</span><span><b>${fmtTok(t.tok)}</b> tokens</span><span><b>${fmtUSD(t.cost)}</b> API-eq</span>`;

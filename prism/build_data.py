@@ -26,11 +26,50 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_DB = Path(os.environ.get("TOKENBURN_DB", "~/.tokenburn/tokenburn.sqlite")).expanduser()
 HOME = str(Path.home())
 
-# Subscriptions you pay for, used for the "value multiple" callout.
-# Edit to match your plans. renew_day = day of month the cycle restarts.
-PLANS = [
-    {"provider": "claude_code", "name": "Claude Ultra", "usd_per_month": 200, "renew_day": 25},
-]
+# Subscriptions and billing records live in a private file outside the repo
+# (this repo is public): ~/.tokenburn/subscriptions.yaml, or TOKENBURN_SUBSCRIPTIONS.
+# It has three lists, all optional:
+#   plans    which ledger rows each subscription covers. Each plan claims the
+#            daily rows that match all of its filters:
+#              providers  ledger providers it covers
+#              models     regex the model id must match (e.g. only Claude models)
+#              projects / exclude_projects  regex on the dashboard project name
+#            plus usd_per_month, renew_day (1 = calendar month), paid_by
+#            ("you" counts toward your own spend) and optional note.
+#   charges  one row per invoice actually billed: date, vendor, plan, usd.
+#   pending  subscriptions known to exist but not yet backed by receipts.
+#   api_credits  {vendor, grants: [{granted, expires, usd, name, remaining?}],
+#            daily: [{date, product, usd}]}: Console credits and what drew on them.
+DEFAULT_SUBS = Path(os.environ.get("TOKENBURN_SUBSCRIPTIONS", "~/.tokenburn/subscriptions.yaml")).expanduser()
+
+
+def load_subscriptions(path: Path) -> dict:
+    """Read the private subscriptions file; an absent file means no plans."""
+    if not path.exists():
+        return {"plans": [], "charges": [], "pending": []}
+    text = path.read_text()
+    if path.suffix == ".json":
+        raw = json.loads(text)
+    else:
+        import yaml  # PyYAML ships with tokenburn; only needed for the YAML form
+
+        raw = yaml.safe_load(text) or {}
+    out = {k: list(raw.get(k) or []) for k in ("plans", "charges", "pending")}
+    for c in out["charges"]:
+        c["date"] = str(c["date"])
+        c["usd"] = float(c.get("usd") or 0)
+    out["charges"].sort(key=lambda c: (c["date"], c.get("vendor", "")))
+    # API credits (e.g. the monthly Console credit bundled with Claude Ultra):
+    # grants plus the daily list cost drawn against them.
+    credits = raw.get("api_credits") or {}
+    out["api_credits"] = {
+        "vendor": credits.get("vendor"),
+        "grants": [{k: str(v) if k in ("granted", "expires") else v for k, v in g.items()}
+                   for g in credits.get("grants") or []],
+        "daily": [{"date": str(d["date"]), "product": d.get("product"), "usd": float(d.get("usd") or 0)}
+                  for d in credits.get("daily") or []],
+    }
+    return out
 
 
 def family_of(model: str | None) -> str:
@@ -46,7 +85,7 @@ def family_of(model: str | None) -> str:
         return "local"
     if m.startswith("gpt") or "codex" in m or m.startswith("o3") or m.startswith("o4"):
         return "gpt"
-    if "cursor" in m:
+    if "cursor" in m or "grok" in m:  # Cursor is now Grok Build (xAI)
         return "cursor"
     return "other"
 
@@ -95,9 +134,11 @@ def main() -> None:
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--out", type=Path, default=HERE / "data.json")
     ap.add_argument("--tz", default="America/Los_Angeles")
+    ap.add_argument("--subs", type=Path, default=DEFAULT_SUBS)
     args = ap.parse_args()
 
     tz = ZoneInfo(args.tz)
+    subs = load_subscriptions(args.subs)
     con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
 
@@ -223,7 +264,7 @@ def main() -> None:
         "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
         "timezone": args.tz,
         "events": n,
-        "plans": PLANS,
+        **subs,
         "models": sorted(models.values(), key=lambda m: m["model"]),
         "projects": list(proj_idx),
         # [date, provider, model, project_idx, in, out, cw, cr, cost, req]
@@ -234,7 +275,8 @@ def main() -> None:
     }
     args.out.write_text(json.dumps(out, separators=(",", ":")))
     print(f"wrote {args.out} — {n} events ({fixed_inclusive} codex rows de-duplicated), "
-          f"{len(sess_out)} sessions, {len(out['daily'])} day×model rows")
+          f"{len(sess_out)} sessions, {len(out['daily'])} day×model rows, "
+          f"{len(subs['plans'])} plans, {len(subs['charges'])} charges")
 
 
 if __name__ == "__main__":

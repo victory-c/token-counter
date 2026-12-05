@@ -59,6 +59,7 @@ def _adapter_for(name: str, app_cfg: AppConfig):
     from .adapters.copilot import CopilotAdapter
     from .adapters.cursor import CursorAdapter
     from .adapters.gemini import GeminiAdapter
+    from .adapters.grok import GrokAdapter
     from .adapters.opencode import OpenCodeAdapter
     from .adapters.qwen import QwenAdapter
 
@@ -72,6 +73,7 @@ def _adapter_for(name: str, app_cfg: AppConfig):
         "copilot": CopilotAdapter,
         "continue": ContinueAdapter,
         "opencode": OpenCodeAdapter,
+        "grok": GrokAdapter,
     }
     cls = registry.get(name)
     if cls is None:
