@@ -127,6 +127,12 @@ providers:
     enabled: true
     source: local_sqlite      # ~/.local/share/opencode/opencode.db
 
+  # Cloud-only: export from grok.com/dashboard/usage (see adapters/grok.py).
+  grok:
+    enabled: true
+    source: manual_import
+    import_dir: ~/.tokenburn/imports/grok
+
 pricing:
   mode: api_equivalent
   currency: USD

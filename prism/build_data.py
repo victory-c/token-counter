@@ -38,6 +38,8 @@ HOME = str(Path.home())
 #            ("you" counts toward your own spend) and optional note.
 #   charges  one row per invoice actually billed: date, vendor, plan, usd.
 #   pending  subscriptions known to exist but not yet backed by receipts.
+#   api_credits  {vendor, grants: [{granted, expires, usd, name, remaining?}],
+#            daily: [{date, product, usd}]}: Console credits and what drew on them.
 DEFAULT_SUBS = Path(os.environ.get("TOKENBURN_SUBSCRIPTIONS", "~/.tokenburn/subscriptions.yaml")).expanduser()
 
 
@@ -57,6 +59,16 @@ def load_subscriptions(path: Path) -> dict:
         c["date"] = str(c["date"])
         c["usd"] = float(c.get("usd") or 0)
     out["charges"].sort(key=lambda c: (c["date"], c.get("vendor", "")))
+    # API credits (e.g. the monthly Console credit bundled with Claude Ultra):
+    # grants plus the daily list cost drawn against them.
+    credits = raw.get("api_credits") or {}
+    out["api_credits"] = {
+        "vendor": credits.get("vendor"),
+        "grants": [{k: str(v) if k in ("granted", "expires") else v for k, v in g.items()}
+                   for g in credits.get("grants") or []],
+        "daily": [{"date": str(d["date"]), "product": d.get("product"), "usd": float(d.get("usd") or 0)}
+                  for d in credits.get("daily") or []],
+    }
     return out
 
 
@@ -73,7 +85,7 @@ def family_of(model: str | None) -> str:
         return "local"
     if m.startswith("gpt") or "codex" in m or m.startswith("o3") or m.startswith("o4"):
         return "gpt"
-    if "cursor" in m:
+    if "cursor" in m or "grok" in m:  # Cursor is now Grok Build (xAI)
         return "cursor"
     return "other"
 

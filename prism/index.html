@@ -557,7 +557,7 @@ const FAM = {
   haiku:  { label: "Haiku",    hue: "mint" },
   gpt:    { label: "GPT · Codex", hue: "green" },
   gemini: { label: "Gemini",   hue: "cyan" },
-  cursor: { label: "Cursor",   hue: "orange" },
+  cursor: { label: "Cursor · Grok", hue: "orange" },
   open:   { label: "Qwen · GLM · DeepSeek", hue: "red" },
   local:  { label: "Local / OSS", hue: "yellow" },
   other:  { label: "Other",    hue: "grey" },
@@ -572,6 +572,7 @@ const PROV = {
   copilot:     { label: "GitHub Copilot", hue: "mint" },
   continue:    { label: "Continue",    hue: "yellow" },
   opencode:    { label: "OpenCode",    hue: "pink" },
+  grok:        { label: "Grok (xAI)",  hue: "grey" },
 };
 const TASK_HUE = { feature_implementation: "purple", bug_fix: "red", debugging: "orange", code_review: "blue", planning_design: "cyan",
   research: "mint", extraction: "yellow", summarization: "green", unclassified: "grey" };
@@ -986,13 +987,14 @@ function planCallout() {
     const p = x.p, you = p.paid_by === "you", hue = you ? T.accent : "grey";
     const payer = you ? "you pay" : p.paid_by === "not billed" ? "not billed to you" : `paid by ${esc(p.paid_by)}`;
     // pace needs a few complete days before it means anything
+    const unpriced = !x.spend && x.tok > 0;
     const pace = x.el >= 4 ? `pace <b class="mono">${fmtUSD(x.proj)}</b>` : "pace after day 3";
     return `<div class="plan" data-h="${hue}">
       <div class="n"><div class="pn">${esc(p.name)}</div><div class="k">${price(p.usd_per_month)}/mo${p.list_usd_per_month && p.list_usd_per_month !== p.usd_per_month ? ` (list ${price(p.list_usd_per_month)})` : ""} · ${payer}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>
       <div class="m"><div class="cap"><span>billing cycle · day ${x.el} of ${x.c.len}</span><span class="mono">${niceD(x.c.s)} → ${niceD(x.c.e)}</span></div>
         <div class="meter" title="${fmtPct(x.el / x.c.len)} of the billing cycle has passed"><i style="width:${(x.el / x.c.len * 100).toFixed(1)}%"></i></div>
-        <div class="k" style="margin-top:6px"><b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}</div></div>
-      <div class="r"><div class="bign">${x.mult.toFixed(1)}×</div><div class="k">${you ? "of what you pay" : "of list price"}</div></div>
+        <div class="k" style="margin-top:6px">${unpriced ? `<b class="mono">${fmtTok(x.tok)}</b> tokens so far · no public API price for these models` : `<b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}`}</div></div>
+      <div class="r"><div class="bign">${unpriced ? fmtTok(x.tok) : x.mult.toFixed(1) + "×"}</div><div class="k">${unpriced ? "tokens" : you ? "of what you pay" : "of list price"}</div></div>
     </div>`;
   }).join("");
   const top = mine.slice().sort((a, b) => b.spend - a.spend)[0];
@@ -1033,6 +1035,30 @@ function spendBars(el, months) {
   });
   return vendors;
 }
+// Console API credits bundled with a plan (e.g. $200/mo with Claude Ultra). Spend is
+// list cost per UTC day; a day is counted in the grant that was live after it
+// started, so the grant day itself still belongs to the previous grant.
+function creditSection() {
+  const A = D.api_credits; if (!A || !(A.grants || []).length) return "";
+  const spent = g => A.daily.filter(d => d.date > g.granted && d.date <= g.expires).reduce((s2, d) => s2 + d.usd, 0);
+  const plan = A.grants.filter(g => /ultra|max|team/i.test(g.name)).sort((x, y) => y.granted.localeCompare(x.granted));
+  const live = plan.find(g => g.granted <= ANCHOR && ANCHOR < g.expires);
+  const rows = plan.map(g => {
+    const used = live === g && g.remaining != null ? g.usd - g.remaining : Math.min(g.usd, spent(g));
+    const raw = spent(g), until = addD(g.expires, -1), isLive = live === g;
+    const status = isLive ? `${diffD(ANCHOR, until)} days left` : used >= g.usd - .5 ? "fully used" : `${fmtUSD(g.usd - used)} expired unused`;
+    return `<div class="plan" data-h="${isLive ? T.accent : used >= g.usd - .5 ? "green" : "grey"}">
+      <div class="n"><div class="pn">${esc(g.name)}</div><div class="k mono">${niceD(g.granted)} → ${niceD(until)}</div></div>
+      <div class="m"><div class="cap"><span>credit used</span><span>${status}</span></div>
+        <div class="meter"><i style="width:${Math.min(100, used / g.usd * 100).toFixed(1)}%"></i></div>
+        <div class="k" style="margin-top:6px"><b class="mono">${fmtUSD(used)}</b> of ${fmtUSD(g.usd)}${raw > g.usd + .5 ? ` · API spend that cycle ${fmtUSD(raw)}, the rest from other credits` : ""}</div></div>
+      <div class="r"><div class="bign">${fmtPct(used / g.usd)}</div><div class="k">used</div></div></div>`; }).join("");
+  const other = A.grants.filter(g => !plan.includes(g) && g.remaining);
+  const lede = live ? `This cycle's <b>${fmtUSD(live.usd)}</b> ${esc(live.name)} has <b>${fmtUSD(live.remaining ?? live.usd - spent(live))}</b> left and expires on <b>${niceD(addD(live.expires, -1))}</b>. It does not roll over.` : "";
+  return `<h2 data-ol="API credits">API credits <span class="aside faint">${esc(A.vendor || "")} Console</span></h2>
+    <p class="lede" style="margin-top:0">${lede}${other.length ? ` Other credit still available: ${other.map(g => `${fmtUSD(g.remaining)} ${esc(g.name.toLowerCase())}`).join(", ")}.` : ""}</p>
+    <div class="card plans">${rows}</div>`;
+}
 function viewSpend() {
   const [a, b] = bounds(), t = sumRows(rowsIn(a, b));
   const C = D.charges || [], P = D.pending || [], plans = D.plans || [];
@@ -1071,6 +1097,7 @@ function viewSpend() {
     </tbody></table></div>
     <h2 data-ol="By vendor">By vendor</h2>
     <p class="lede" style="margin-top:0">${vendorLine}${others.length ? `. Not paid by you: ${others.map(p => `${esc(p.name)} (${p.paid_by === "not billed" ? "not billed" : "paid by " + esc(p.paid_by)})`).join(", ")}` : ""}.</p>
+    ${creditSection()}
     ${P.length ? `<h2 data-ol="Missing receipts">Missing receipts</h2>
     <div class="card plans">${P.map(p => `<div class="plan" data-h="${p.usd_per_month ? vhue(p.vendor) : "grey"}"><div class="n"><div class="pn">${esc(p.plan)}</div><div class="k">${esc(p.vendor)}</div></div><div class="m"><div class="k">${esc(p.note || "")}</div></div><div class="r"><div class="bign">${p.usd_per_month ? fmtUSD(p.usd_per_month) : "$0"}</div><div class="k">per month</div></div></div>`).join("")}</div>` : ""}
     <h2 data-ol="All charges">All charges</h2>
