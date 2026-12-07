@@ -511,17 +511,17 @@ def test_user_controlled_fields_are_escaped_in_dashboard_js():
 
 
 _CODEX_USAGE = {
-    "account_tokens": 332_153_484,
-    "local_tokens": 134_341_605,
-    "off_device_tokens": 197_811_879,
-    "local_pct": 40.4,
-    "off_device_pct": 59.6,
+    "account_tokens": 300_000_000,
+    "local_tokens": 120_000_000,
+    "off_device_tokens": 180_000_000,
+    "local_pct": 40.0,
+    "off_device_pct": 60.0,
     "account_has_data": True,
     "rate_used_percent": 3,
     "rate_window_days": 7,
     "plan_type": "plus",
-    "lifetime_tokens": 979_235_900,
-    "current_streak_days": 19,
+    "lifetime_tokens": 900_000_000,
+    "current_streak_days": 5,
 }
 
 
@@ -562,7 +562,7 @@ def test_render_includes_coverage_panel(tmp_path, tmp_app_config):
     # The coverage numbers ride inside the JSON island and are rendered by JS.
     block = re.search(r'type="application/json">(.*?)</script>', html, re.DOTALL)
     data = json.loads(block.group(1).replace("<\\/", "</"))
-    assert data["codex_usage"]["off_device_tokens"] == 197_811_879
+    assert data["codex_usage"]["off_device_tokens"] == 180_000_000
 
 
 def test_static_view_shows_coverage_numbers(tmp_path, tmp_app_config):
@@ -573,7 +573,7 @@ def test_static_view_shows_coverage_numbers(tmp_path, tmp_app_config):
     _seed(db)
     static = render_static_fallback(build_dashboard_payload(db, _april(), cfg, codex_usage=_CODEX_USAGE))
     assert "Codex cross-device coverage" in static
-    assert "197,811,879" in static
+    assert "180,000,000" in static
     assert "60%" in static
 
 

@@ -14,7 +14,7 @@ adapter reads.
    counts, model, product and cost**, groups them into 6-hour blocks in
    Pacific time, and downloads `grok-usage-<date>.json`.
 3. Move the file into `~/.tokenburn/imports/grok/` and run a scan
-   (`tokencounter report --from <date>`). Newer files win for the same block,
+   (`tokencounter report --from <date> --to <date>`). Newer files win for the same block,
    so re-exporting an overlapping range updates rows instead of adding them.
 
 ```js

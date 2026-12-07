@@ -25,7 +25,7 @@ def test_claude_parser_filters_synthetic_and_out_of_range(tmp_app_config):
     assert e1.input_tokens == 1200
     assert e1.cache_read_tokens == 40000
     assert e1.confidence is Confidence.EXACT_FROM_LOCAL_LOG
-    assert e1.project_path == "/Users/victorchun/demo"
+    assert e1.project_path == "/Users/dev/demo"
     assert e2.cache_creation_tokens == 15000
 
 

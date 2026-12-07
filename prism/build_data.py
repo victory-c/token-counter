@@ -28,7 +28,7 @@ HOME = str(Path.home())
 
 # Subscriptions and billing records live in a private file outside the repo
 # (this repo is public): ~/.tokenburn/subscriptions.yaml, or TOKENBURN_SUBSCRIPTIONS.
-# It has three lists, all optional:
+# Every key is optional (docs/dashboard.md, examples/subscriptions.example.yaml):
 #   plans    which ledger rows each subscription covers. Each plan claims the
 #            daily rows that match all of its filters:
 #              providers  ledger providers it covers
@@ -40,13 +40,15 @@ HOME = str(Path.home())
 #   pending  subscriptions known to exist but not yet backed by receipts.
 #   api_credits  {vendor, grants: [{granted, expires, usd, name, remaining?}],
 #            daily: [{date, product, usd}]}: Console credits and what drew on them.
+#   container_dirs  extra folders under ~ that hold several projects (see CONTAINER_DIRS).
+#   remote_homes    {home path on another machine: label}, for logs synced from it.
 DEFAULT_SUBS = Path(os.environ.get("TOKENBURN_SUBSCRIPTIONS", "~/.tokenburn/subscriptions.yaml")).expanduser()
 
 
 def load_subscriptions(path: Path) -> dict:
     """Read the private subscriptions file; an absent file means no plans."""
     if not path.exists():
-        return {"plans": [], "charges": [], "pending": []}
+        return {"plans": [], "charges": [], "pending": [], "container_dirs": [], "remote_homes": {}}
     text = path.read_text()
     if path.suffix == ".json":
         raw = json.loads(text)
@@ -54,7 +56,10 @@ def load_subscriptions(path: Path) -> dict:
         import yaml  # PyYAML ships with tokenburn; only needed for the YAML form
 
         raw = yaml.safe_load(text) or {}
-    out = {k: list(raw.get(k) or []) for k in ("plans", "charges", "pending")}
+    out = {k: list(raw.get(k) or []) for k in ("plans", "charges", "pending", "container_dirs")}
+    out["remote_homes"] = {str(k).rstrip("/"): str(v) for k, v in (raw.get("remote_homes") or {}).items()}
+    for p in out["plans"]:
+        p["usd_per_month"] = p.get("usd_per_month") or 0
     for c in out["charges"]:
         c["date"] = str(c["date"])
         c["usd"] = float(c.get("usd") or 0)
@@ -91,7 +96,11 @@ def family_of(model: str | None) -> str:
 
 
 # Top-level folders that hold several projects: name those by two segments.
-CONTAINER_DIRS = {"questspace", "Documents", "Desktop", "Projects", "code"}
+# Add your own with container_dirs in subscriptions.yaml.
+CONTAINER_DIRS = {"Documents", "Desktop", "Projects", "code"}
+
+# Home folders on other machines -> label shown after the project name.
+REMOTE_HOMES: dict[str, str] = {}
 
 _WT = re.compile(r"/(?:\.claude/worktrees|\.worktrees|worktrees)/[^/]+.*$")
 
@@ -103,14 +112,9 @@ def normalize_project(path: str | None) -> tuple[str, str, bool]:
     p = path.rstrip("/")
     is_wt = bool(_WT.search(p))
     p = _WT.sub("", p)
-    host = ""
-    if p.startswith("/home/"):
-        host = " · hpc"
-        parts = p.split("/")
-        # /home/s/st/<user>/<project>
-        rest = parts[5:] if len(parts) > 5 else []
-        name = rest[0] if rest else "~"
-        return (name + host, p, is_wt)
+    for home, label in REMOTE_HOMES.items():
+        if p == home or p.startswith(home + "/"):
+            return ((p[len(home) + 1 :].split("/")[0] or "~") + f" · {label}", p, is_wt)
     if p == HOME:
         return ("~ home", p, is_wt)
     m = re.search(r"/Documents/Codex/[^/]+/([^/]+)(?:/([^/]+))?", p)
@@ -126,6 +130,9 @@ def normalize_project(path: str | None) -> tuple[str, str, bool]:
         segs = rel.split("/")
         name = f"{segs[0]}/{segs[1]}" if segs[0] in CONTAINER_DIRS and len(segs) > 1 else segs[0]
         return (name, p, is_wt)
+    m = re.match(r"/(?:home|Users)/[^/]+(?:/([^/]+))?", p)
+    if m:  # another user's or machine's home folder
+        return ((m.group(1) or "~") + " · remote", p, is_wt)
     return (p.rsplit("/", 1)[-1], p, is_wt)
 
 
@@ -133,12 +140,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--out", type=Path, default=HERE / "data.json")
-    ap.add_argument("--tz", default="America/Los_Angeles")
+    ap.add_argument("--tz", default=os.environ.get("TOKENBURN_TZ", "America/Los_Angeles"))
     ap.add_argument("--subs", type=Path, default=DEFAULT_SUBS)
     args = ap.parse_args()
 
     tz = ZoneInfo(args.tz)
     subs = load_subscriptions(args.subs)
+    CONTAINER_DIRS.update(map(str, subs.pop("container_dirs")))
+    REMOTE_HOMES.update(subs.pop("remote_homes"))
     con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
 

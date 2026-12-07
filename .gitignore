@@ -35,6 +35,9 @@ htmlcov/
 .tokenburn/
 ~/.tokenburn/
 
+# Generated reports contain real project names and usage
+reports/
+
 # Local imports the user might drop next to the repo
 imports/
 

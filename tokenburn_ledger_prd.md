@@ -629,7 +629,7 @@ Output:
 
 ```text
 Top 10 most expensive sessions:
-1. Claude Code | nutriscan-stage2 | 42.1M tokens | $138 API-equiv
+1. Claude Code | example-app | 42.1M tokens | $138 API-equiv
 2. Cursor Agent | dashboard MVP | 18.4M tokens | $61 API-equiv
 ...
 ```

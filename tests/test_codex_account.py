@@ -15,28 +15,28 @@ from tokenburn.adapters.codex_account import (
     parse_usage_result,
 )
 
-# Trimmed from a real account/usage/read response.
+# Shape of an account/usage/read response.
 USAGE_RESULT = {
     "summary": {
-        "lifetimeTokens": 979235900,
-        "peakDailyTokens": 77516169,
-        "longestRunningTurnSec": 39676,
-        "currentStreakDays": 19,
-        "longestStreakDays": 19,
+        "lifetimeTokens": 900000000,
+        "peakDailyTokens": 70000000,
+        "longestRunningTurnSec": 3600,
+        "currentStreakDays": 5,
+        "longestStreakDays": 5,
     },
     "dailyUsageBuckets": [
         {"startDate": "2026-06-30", "tokens": 1_000},
         {"startDate": "2026-07-10", "tokens": 200_000_000},
-        {"startDate": "2026-07-20", "tokens": 132_153_484},
+        {"startDate": "2026-07-20", "tokens": 100_000_000},
         {"startDate": "2026-08-01", "tokens": 5_000},
     ],
 }
 
-# Trimmed from a real account/rateLimits/read response.
+# Shape of an account/rateLimits/read response.
 RATE_LIMIT_RESULT = {
     "rateLimits": {
         "limitId": "codex",
-        "primary": {"usedPercent": 3, "windowDurationMins": 10080, "resetsAt": 1786826730},
+        "primary": {"usedPercent": 3, "windowDurationMins": 10080, "resetsAt": 1786752000},
         "credits": {"hasCredits": True, "unlimited": False, "balance": "4321.1234500000"},
         "planType": "plus",
         "spendControlReached": False,
@@ -55,8 +55,8 @@ def _runner(responses):
 
 def test_parse_usage_result_maps_summary_and_buckets():
     usage = parse_usage_result(USAGE_RESULT)
-    assert usage.lifetime_tokens == 979235900
-    assert usage.peak_daily_tokens == 77516169
+    assert usage.lifetime_tokens == 900000000
+    assert usage.peak_daily_tokens == 70000000
     assert len(usage.daily_buckets) == 4
     assert usage.daily_buckets[0].start_date == date(2026, 6, 30)
 
@@ -77,7 +77,7 @@ def test_parse_usage_result_skips_malformed_buckets():
 def test_tokens_in_range_is_inclusive_and_bounded():
     usage = parse_usage_result(USAGE_RESULT)
     # July only: the two July buckets, not June 30 or Aug 1.
-    assert usage.tokens_in_range(date(2026, 7, 1), date(2026, 7, 31)) == 332_153_484
+    assert usage.tokens_in_range(date(2026, 7, 1), date(2026, 7, 31)) == 300_000_000
 
 
 def test_parse_rate_limit_result():
@@ -95,9 +95,9 @@ def test_parse_rate_limit_result_empty():
 
 def test_coverage_splits_local_and_off_device():
     usage = parse_usage_result(USAGE_RESULT)
-    cov = coverage_for_range(usage, local_tokens=134_341_605, start=date(2026, 7, 1), end=date(2026, 7, 31))
-    assert cov.account_tokens == 332_153_484
-    assert cov.off_device_tokens == 332_153_484 - 134_341_605
+    cov = coverage_for_range(usage, local_tokens=120_000_000, start=date(2026, 7, 1), end=date(2026, 7, 31))
+    assert cov.account_tokens == 300_000_000
+    assert cov.off_device_tokens == 300_000_000 - 120_000_000
     assert round(cov.local_pct) == 40
     assert round(cov.off_device_pct) == 60
     assert cov.account_has_data is True
@@ -125,7 +125,7 @@ def test_fetch_maps_full_snapshot_via_injected_runner():
         3: {"id": 3, "result": RATE_LIMIT_RESULT},
     }
     snap = fetch_codex_account(runner=_runner(responses))
-    assert snap.usage.lifetime_tokens == 979235900
+    assert snap.usage.lifetime_tokens == 900000000
     assert snap.rate_limit is not None
     assert snap.rate_limit.plan_type == "plus"
 

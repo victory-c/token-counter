@@ -6,7 +6,7 @@ from tokenburn.classifier.signals import claude_code_features, codex_features
 
 
 def test_claude_features_buckets_by_session():
-    fix = Path(__file__).parent / "fixtures" / "claude" / "-Users-victorchun-demo" / "sess1.jsonl"
+    fix = Path(__file__).parent / "fixtures" / "claude" / "-Users-dev-demo" / "sess1.jsonl"
     sessions = claude_code_features([fix])
     assert "sess1" in sessions
     f = sessions["sess1"]
@@ -14,7 +14,7 @@ def test_claude_features_buckets_by_session():
     # 4 assistant rows in the fixture; 1 is rate-limit/synthetic and gets
     # filtered; the remaining 3 are valid assistant turns.
     assert f.turn_count == 3
-    assert f.cwd == "/Users/victorchun/demo"
+    assert f.cwd == "/Users/dev/demo"
     assert f.git_branch == "main"
     # No tool_use blocks in this fixture, so all tool counts are zero
     assert f.read_count == 0
@@ -31,4 +31,4 @@ def test_codex_features_buckets_by_file_stem():
     assert "rollout-2026-04-15T10-00-00-aaaa" in sessions
     f = sessions["rollout-2026-04-15T10-00-00-aaaa"]
     assert f.provider == "codex"
-    assert f.cwd == "/Users/victorchun/demo"
+    assert f.cwd == "/Users/dev/demo"

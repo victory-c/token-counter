@@ -1,0 +1,49 @@
+# Copy to ~/.tokenburn/subscriptions.yaml and edit. Every value here is made up.
+# Never commit your real file: it holds billing records. See docs/dashboard.md.
+
+plans:
+  - id: claude
+    name: Claude subscription
+    vendor: Anthropic
+    usd_per_month: 100
+    renew_day: 15
+    paid_by: you
+    providers: [claude_code]
+    models: "^claude"
+    exclude_projects: "^work-"
+  - id: claude-work
+    name: Claude work seat
+    vendor: Anthropic
+    usd_per_month: 25
+    renew_day: 1
+    paid_by: Example Corp
+    providers: [claude_code]
+    models: "^claude"
+    projects: "^work-"
+  - id: chatgpt
+    name: ChatGPT subscription
+    vendor: OpenAI
+    usd_per_month: 20
+    renew_day: 9
+    paid_by: you
+    providers: [codex]
+
+charges:
+  - {date: 2026-01-09, vendor: OpenAI, plan: ChatGPT subscription, usd: 0, note: free trial}
+  - {date: 2026-01-15, vendor: Anthropic, plan: Claude subscription, usd: 100.00}
+  - {date: 2026-02-09, vendor: OpenAI, plan: ChatGPT subscription, usd: 20.00}
+
+pending:
+  - {vendor: Google, plan: Example plan, usd_per_month: 10, note: receipt not found yet}
+
+api_credits:
+  vendor: Anthropic
+  grants:
+    - {granted: 2026-01-15, expires: 2026-02-15, usd: 100, name: API credit (Max)}
+    - {granted: 2026-02-15, expires: 2026-03-15, usd: 100, name: API credit (Max), remaining: 80}
+  daily:
+    - {date: 2026-01-20, product: messages_api, usd: 12.50}
+    - {date: 2026-02-18, product: messages_api, usd: 20.00}
+
+container_dirs: [clients]
+remote_homes: {/home/dev: server}
