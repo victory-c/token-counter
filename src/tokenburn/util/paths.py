@@ -57,7 +57,7 @@ def redact_home(path: str | Path) -> str:
 
 def decode_claude_project_dir(dir_name: str) -> str:
     """Claude Code encodes project paths in dir names by replacing / with -.
-    e.g. -Users-victorchun-token-counter -> /Users/victorchun/token-counter
+    e.g. -Users-dev-token-counter -> /Users/dev/token-counter
     """
     if dir_name.startswith("-"):
         return "/" + dir_name[1:].replace("-", "/")

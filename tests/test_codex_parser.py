@@ -33,7 +33,7 @@ def test_codex_uses_last_token_usage_when_present(tmp_app_config):
     assert by_ts[0].reasoning_tokens == 50
     assert by_ts[0].confidence is Confidence.EXACT_FROM_LOCAL_LOG
     assert by_ts[0].model == "gpt-5.4"
-    assert by_ts[0].project_path == "/Users/victorchun/demo"
+    assert by_ts[0].project_path == "/Users/dev/demo"
 
     # Second: last_token_usage shows the per-turn delta, not cumulative
     assert by_ts[1].input_tokens == 200

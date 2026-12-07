@@ -51,7 +51,7 @@ def test_classify_hashes_cwd_before_persisting_features(tmp_path):
     rows = list(db.query("SELECT features_json FROM session_classifications"))
     assert rows
     for r in rows:
-        assert "/Users/victorchun/demo" not in r["features_json"]
+        assert "/Users/dev/demo" not in r["features_json"]
         features = json.loads(r["features_json"])
         assert features["cwd"] is None
         assert features["cwd_hash"]
@@ -67,7 +67,7 @@ def test_classify_redacts_cwd_before_persisting_features(tmp_path):
     rows = list(db.query("SELECT features_json FROM session_classifications"))
     assert rows
     for r in rows:
-        assert "/Users/victorchun/demo" not in r["features_json"]
+        assert "/Users/dev/demo" not in r["features_json"]
         features = json.loads(r["features_json"])
         assert features["cwd"] is None
         assert "cwd_hash" not in features

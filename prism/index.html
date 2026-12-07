@@ -973,7 +973,9 @@ function planStats(p) {
   const fullDays = PARTIAL && el > 1 ? el - 1 : el;
   const prev = planCycle(p.renew_day || 1, addD(c.s, -1));
   let last = 0; for (const r of D.daily) if (r[0] >= prev.s && r[0] <= prev.e && m(r)) last += r[8];
-  return { c, el, spend, tok, proj: full / fullDays * c.len, last, mult: spend / p.usd_per_month };
+  // plans someone else pays are compared with the list price
+  const base = p.paid_by === "you" ? p.usd_per_month : p.list_usd_per_month || p.usd_per_month;
+  return { c, el, spend, tok, proj: full / fullDays * c.len, last, mult: base ? spend / base : null };
 }
 function planCallout() {
   const plans = D.plans || [];
@@ -994,7 +996,7 @@ function planCallout() {
       <div class="m"><div class="cap"><span>billing cycle · day ${x.el} of ${x.c.len}</span><span class="mono">${niceD(x.c.s)} → ${niceD(x.c.e)}</span></div>
         <div class="meter" title="${fmtPct(x.el / x.c.len)} of the billing cycle has passed"><i style="width:${(x.el / x.c.len * 100).toFixed(1)}%"></i></div>
         <div class="k" style="margin-top:6px">${unpriced ? `<b class="mono">${fmtTok(x.tok)}</b> tokens so far · no public API price for these models` : `<b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}`}</div></div>
-      <div class="r"><div class="bign">${unpriced ? fmtTok(x.tok) : x.mult.toFixed(1) + "×"}</div><div class="k">${unpriced ? "tokens" : you ? "of what you pay" : "of list price"}</div></div>
+      <div class="r"><div class="bign">${unpriced ? fmtTok(x.tok) : x.mult == null ? "—" : x.mult.toFixed(1) + "×"}</div><div class="k">${unpriced ? "tokens" : x.mult == null ? "free plan" : you ? "of what you pay" : "of list price"}</div></div>
     </div>`;
   }).join("");
   const top = mine.slice().sort((a, b) => b.spend - a.spend)[0];
@@ -1063,7 +1065,7 @@ function viewSpend() {
   const [a, b] = bounds(), t = sumRows(rowsIn(a, b));
   const C = D.charges || [], P = D.pending || [], plans = D.plans || [];
   if (!C.length) {
-    $("#note").innerHTML = `<h1>Spend</h1><p class="lede">No billing records yet. Add charges to <code>~/.tokenburn/subscriptions.yaml</code> and rebuild.</p>`;
+    $("#note").innerHTML = `<h1>Spend</h1><p class="lede">No billing records yet. Add charges to <code>~/.tokenburn/subscriptions.yaml</code> and rebuild.</p>${creditSection()}`;
     return t;
   }
   const keys = monthKeys(ym(C[0].date), ym(ANCHOR));
@@ -1186,7 +1188,7 @@ function viewProjects() {
   const top3 = [...list].sort((x, y) => y.cost - x.cost).slice(0, 3).reduce((s, o) => s + o.cost, 0);
   const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}">${label}${S.sort.k === key ? `<span class="arr">${S.sort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
   $("#note").innerHTML = `<h1>Projects</h1>
-    <p class="lede"><b>${list.length}</b> projects touched. The top three account for <b>${fmtPct(pct(top3, total))}</b> of spend. Worktrees are folded into their parent repo; remote paths are tagged <mark data-h="grey">· hpc</mark>.</p>
+    <p class="lede"><b>${list.length}</b> projects touched. The top three account for <b>${fmtPct(pct(top3, total))}</b> of spend. Worktrees are folded into their parent repo; projects from other machines carry a tag such as <mark data-h="grey">· remote</mark>.</p>
     ${propsBlock(t)}
     <div class="tblbar"><label class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="projQ" placeholder="Search projects…" value="${esc(S.pq)}" aria-label="Search projects"></label><span class="faint" style="font-size:13px">Click a row to focus the whole ledger on it.</span></div>
     <div class="tblwrap"><table><thead><tr>${th("name", "Project")}${th("fam", "Main family")}${th("sessions", "Sessions", 1)}${th("wt", "Worktrees", 1)}${th("ndays", "Active days", 1)}${th("last", "Last active", 1)}${th("tok", "Tokens", 1)}${th("cost", "API-eq", 1)}</tr></thead><tbody>

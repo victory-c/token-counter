@@ -63,6 +63,22 @@ value-multiples, and provider caveats. All dollar figures are labelled
 (`~/Downloads`) and filename patterns are configurable under `exports:` /
 `dashboard:` in the config.
 
+## Prism Ledger: all-time dashboard, subscriptions and spend
+
+`prism/` is a second dashboard that covers the whole database instead of one
+month. It shows usage by model, project and session, how much each subscription
+is used in its billing cycle, what you actually paid, and API credits before
+they expire. It runs from a clone of this repo:
+
+```bash
+uv sync --frozen
+uv run tokencounter init          # first time only
+uv run prism/serve.sh --scan      # scan the last 35 days, then http://localhost:5191
+```
+
+Subscriptions and charges come from a private file outside the repo. See the
+[Prism Ledger guide](docs/dashboard.md) for that file, daily refreshes and backups.
+
 ## Task classification & right-sizing
 
 Dollar totals hide the real waste: most token spend goes to jobs that didn't need
@@ -111,6 +127,12 @@ classification would be guessing.
 | Codex CLI | automatic | `${CODEX_HOME:-~/.codex}/sessions/**/rollout-*.jsonl` |
 | Cursor | manual import | CSV/JSON dropped under `~/.tokenburn/imports/cursor/` |
 | Gemini | manual import | JSONL dropped under `~/.tokenburn/imports/gemini/` |
+| Cline | automatic | `~/.cline/data/sessions` |
+| Qwen Code | automatic | `~/.qwen/usage` |
+| GitHub Copilot | automatic | VS Code-family chat session logs |
+| Continue | automatic | `~/.continue/dev_data` |
+| OpenCode | automatic | `~/.local/share/opencode/opencode.db` |
+| Grok (xAI) | manual import | JSON under `~/.tokenburn/imports/grok/`, [exported from the grok.com Usage page](docs/grok-export.md) |
 | Antigravity (as `gemini`) | automatic | `~/.gemini/antigravity-cli/conversations/*.db` (CLI) and `~/.gemini/antigravity/conversations/*.db` (IDE) |
 
 ### Cursor CSV schema
@@ -172,10 +194,10 @@ tokencounter codex-usage --month 2026-07 --json      # raw account payload
 
 ```
 Codex account usage — 2026-07
-  Account-wide (all devices)  : 332,153,484   100%
-  Parsed from local logs      : 134,341,605    40%
-  Off-device (Cloud/web/other): 197,811,879    60%   ⚠ not in cost report
-rate window used: 3% (7d)  resets 2026-08-15 20:45 UTC  plan: plus  credits: $4,321.12
+  Account-wide (all devices)  : 300,000,000   100%
+  Parsed from local logs      : 120,000,000    40%
+  Off-device (Cloud/web/other): 180,000,000    60%   ⚠ not in cost report
+rate window used: 3% (7d)  resets 2026-08-15 00:00 UTC  plan: plus  credits: $4,321.12
 ```
 
 Notes:
