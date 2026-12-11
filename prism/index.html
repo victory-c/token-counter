@@ -209,8 +209,9 @@ mark, .mk {
 .callout .sub > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .callout svg.spark { display: block; width: 100%; height: 34px; margin-top: 6px; }
 .delta { font-family: var(--font-mono); font-size: 11.5px; padding: 0 5px; border-radius: var(--r-s); }
-.delta.up { color: hsl(var(--red-x)); background: hsla(var(--red-t), .2); }
-.delta.dn { color: hsl(var(--green-x)); background: hsla(var(--green-t), .2); }
+/* direction only, never good or bad: green rises, red falls */
+.delta.up { color: hsl(var(--green-x)); background: hsla(var(--green-t), .2); }
+.delta.dn { color: hsl(var(--red-x)); background: hsla(var(--red-t), .2); }
 .delta.flat { color: var(--text-faint); background: var(--hover); }
 
 .plans { padding: 4px 16px; }
@@ -816,11 +817,11 @@ function sparkline(vals, hue) {
   const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join("");
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${line}L${w},${h}L0,${h}Z" fill="${hsl(hue, "t", .22)}"/><path d="${line}" fill="none" stroke="${hsl(hue, "x")}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
 }
-function deltaChip(cur, prev, invert) {
+function deltaChip(cur, prev) {
   if (prev == null || cur == null) return "";
   if (!prev) return `<span class="delta flat">new</span>`;
   const d = (cur - prev) / prev, up = d > 0.005, dn = d < -0.005;
-  const cls = up ? (invert ? "dn" : "up") : dn ? (invert ? "up" : "dn") : "flat";
+  const cls = up ? "up" : dn ? "dn" : "flat";
   const dw = deltaWindows(), nn = dw ? diffD(...dw[0]) + 1 : 0;
   return `<span class="delta ${cls}" title="last ${nn} complete days vs the ${nn} days before">${up ? "▲" : dn ? "▼" : "·"} ${fmtPct(Math.abs(d))}</span>`;
 }
@@ -909,7 +910,7 @@ function viewOverview() {
     <div class="callout" data-h="purple"><div class="ct">${I.dollar}API-equivalent</div><div class="big">${fmtUSD(t.cost)}</div><div class="sub">${deltaChip(ct?.cost, pt?.cost)}<span>${fmtUSD(t.cost / days)}/day</span></div>${sparkline(per.map(p => p.c), "purple")}</div>
     <div class="callout" data-h="blue"><div class="ct">${I.layers}Total tokens</div><div class="big">${fmtTok(t.tok)}</div><div class="sub">${deltaChip(ct?.tok, pt?.tok)}<span>${fmtInt(t.req)} requests</span></div>${sparkline(per.map(p => p.t), "blue")}</div>
     <div class="callout" data-h="orange"><div class="ct">${I.pen}Output written</div><div class="big">${fmtTok(t.out)}</div><div class="sub">${deltaChip(ct?.out, pt?.out)}<span>${fmtPct(pct(t.out, t.tok), 2)} of tokens</span></div>${sparkline(per.map(p => p.o), "orange")}</div>
-    <div class="callout" data-h="mint"><div class="ct">${I.db}Cache hit rate</div><div class="big">${fmtPct(hit, 1)}</div><div class="sub">${phit != null ? deltaChip(chit, phit, true) : ""}<span>of input read from cache</span></div>${sparkline(per.map(p => pct(p.cr, p.inp)), "mint")}</div>
+    <div class="callout" data-h="mint"><div class="ct">${I.db}Cache hit rate</div><div class="big">${fmtPct(hit, 1)}</div><div class="sub">${phit != null ? deltaChip(chit, phit) : ""}<span>of input read from cache</span></div>${sparkline(per.map(p => pct(p.cr, p.inp)), "mint")}</div>
   </div>
   ${planCallout()}
   <h2 data-ol="Daily burn">Daily burn <span class="aside"><span class="seg" id="metricSeg">${[["cost", "$"], ["tok", "tokens"], ["out", "output"]].map(([k, l]) => `<button class="${S.metric === k ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</span></span></h2>
