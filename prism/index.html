@@ -91,8 +91,9 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .tl { grid-area: tl; border-right: 1px solid var(--edge, transparent); }
 .tr { grid-area: tr; justify-content: flex-end; border-left: 1px solid var(--edge, transparent); }
 .no-left .tl, .no-right .tr { padding: 0; }
-.tabs { grid-area: tabs; background: var(--bg-secondary); display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; min-width: 0; }
-.tabs .rest { flex: 1; display: flex; justify-content: flex-end; align-self: center; gap: 6px; }
+.tabs { grid-area: tabs; background: var(--bg-secondary); display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; min-width: 0; overflow: auto hidden; scrollbar-width: none; }
+/* sticky: when space runs out the tabs scroll and the date range stays in view */
+.tabs .rest { flex: 1 0 auto; display: flex; justify-content: flex-end; align-self: center; gap: 6px; position: sticky; right: 0; background: var(--bg-secondary); }
 .tab {
   height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px 0 10px;
   border-radius: var(--r-m) var(--r-m) 0 0; color: var(--text-muted); font-size: 13.5px; white-space: nowrap;
@@ -372,6 +373,7 @@ td.trunc { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .mobile-only { display: none; }
 
 /* responsive */
+@media (max-width: 1400px) { .tabs .tab svg { display: none; } }
 @media (max-width: 1240px) { .callouts { grid-template-columns: repeat(2, minmax(0,1fr)); } }
 @media (max-width: 1100px) {
   .app { --rw: 0px; } .right, .tr { display: none; }
@@ -613,21 +615,25 @@ const S = {
   metric: "cost", hidden: new Set(), sort: { k: "cost", d: -1 }, ssort: { k: "start", d: -1 }, msort: { k: "cost", d: -1 },
   sq: "", pq: "", task: null, tq: "", treeSort: "spend", open: new Set(["claude_code", "codex"]), calMonth: null, sLimit: 60,
 };
-const RANGES = [["7d", 7], ["30d", 30], ["90d", 90], ["1y", 365], ["all", 0]];
+const RANGES = [["1d", 1], ["7d", 7], ["30d", 30], ["90d", 90], ["1y", 365], ["all", 0]];
 const TABS = [
   ["overview", "Overview", I.act], ["models", "Models", I.cpu], ["projects", "Projects", I.folder],
   ["sessions", "Sessions", I.file], ["rhythm", "Rhythm", I.cal], ["spend", "Spend", I.dollar],
 ];
 
+// The 1d range is the last synced day; call it "today" only while it still is.
+const isToday = d => { const n = new Date(); return d === `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`; };
+const rangeLabel = k => k !== "1d" ? k : isToday(ANCHOR) ? "today" : niceD(ANCHOR);
+
 function bounds() {
   if (S.day) return [S.day, S.day];
-  const n = (RANGES.find(r => r[0] === S.range) || RANGES[1])[1];
+  const n = (RANGES.find(r => r[0] === S.range) || RANGES.find(r => r[0] === "30d"))[1];
   return n ? [addD(ANCHOR, -(n - 1)), ANCHOR] : [FIRST, ANCHOR];
 }
 // Today is still in progress, so deltas compare complete days only:
 // [a, b-1] against the same span shifted back by the window length.
 function deltaWindows() {
-  if (S.day || S.range === "all") return null;
+  if (S.day || S.range === "all" || S.range === "1d") return null; // a part-day against a full day always reads as a drop
   const [a, b] = bounds(), n = diffD(a, b) + 1, end = PARTIAL && b === ANCHOR && n > 1 ? addD(b, -1) : b;
   return [[a, end], [addD(a, -n), addD(end, -n)]];
 }
@@ -675,7 +681,7 @@ function renderTabs() {
   }
   tabs.insertBefore(drawer, tabs.firstChild);
   document.querySelectorAll("[data-goto]").forEach(b => b.classList.toggle("on", b.dataset.goto === S.tab));
-  $("#rangeSeg").innerHTML = RANGES.map(([k]) => `<button class="${!S.day && S.range === k ? "on" : ""}" data-r="${k}">${k}</button>`).join("");
+  $("#rangeSeg").innerHTML = RANGES.map(([k]) => `<button class="${!S.day && S.range === k ? "on" : ""}" data-r="${k}">${rangeLabel(k)}</button>`).join("");
   $("#rangeSeg").querySelectorAll("button").forEach(b => b.onclick = () => setState({ range: b.dataset.r, day: null }));
 }
 function renderTree() {
@@ -799,7 +805,7 @@ function propsBlock(t) {
   const nUnp = Object.keys(unp).length;
   const unpNote = nUnp ? ` · <span title="${esc(Object.keys(unp).join(", "))}" style="color:hsl(var(--yellow-x));cursor:help">${fmtTok(unpTok)} tokens on ${nUnp} unpriced model${nUnp > 1 ? "s" : ""} count as $0</span>` : "";
   return `<div class="props"><div class="ph">${I.list.replace('class="i"', 'class="i" style="width:13px;height:13px"')}Properties</div>
-    <div class="prow"><div class="k">${I.cal}window</div><div class="val mono" style="font-size:12.5px">${a} → ${b}<span class="faint">&nbsp;(${diffD(a, b) + 1} days)</span></div></div>
+    <div class="prow"><div class="k">${I.cal}window</div><div class="val mono" style="font-size:12.5px">${a} → ${b}<span class="faint">&nbsp;(${diffD(a, b) + 1} day${a === b ? "" : "s"})</span></div></div>
     <div class="prow"><div class="k">${I.tag}filters</div><div class="val">${filterPills()}</div></div>
     <div class="prow"><div class="k">${I.hash}sessions</div><div class="val mono" style="font-size:12.5px">${fmtInt(sess.length)} <span class="faint">&nbsp;· ${fmtInt(t.req)} requests</span></div></div>
     <div class="prow"><div class="k">${I.info}pricing</div><div class="val"><span class="muted" style="font-size:13px">API-equivalent list prices — not your bill${plans ? ` · plan: ${esc(plans)}` : ""}${unpNote}</span></div></div>
@@ -811,7 +817,7 @@ function wireNote() {
 
 /* ---------- charts ---------- */
 function sparkline(vals, hue) {
-  if (!vals.length) return "";
+  if (vals.length < 2) return ""; // one day has no trend to draw
   const w = 200, h = 34, mx = Math.max(...vals) || 1, n = vals.length;
   const pts = vals.map((v, i) => [n === 1 ? w / 2 : i / (n - 1) * w, h - 2 - v / mx * (h - 6)]);
   const line = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join("");
@@ -904,10 +910,10 @@ function viewOverview() {
   const bigDay = per.reduce((m, p, i) => p.c > m.c ? { c: p.c, i } : m, { c: 0, i: -1 });
 
   let h = `<h1 data-ol="${esc(title)}">${esc(title)}</h1>
-  <p class="lede">${days === 1 ? "On this day" : `Over the last <b>${days} days</b>`} you spent <b>${fmtUSD(t.cost)}</b> of API-equivalent compute across <b>${fmtTok(t.tok)}</b> tokens${active > 1 ? ` — about <b>${fmtUSD(t.cost / active)}</b> per active day` : ""}.${bigDay.i >= 0 && days > 1 ? ` Heaviest day: <mark data-h="${T.accent}">${niceD(addD(a, bigDay.i))}</mark> at ${fmtUSD(bigDay.c)}.` : ""}</p>
+  <p class="lede">${days === 1 ? (b === ANCHOR && PARTIAL ? `${isToday(b) ? "Today" : `On ${niceD(b)}`} so far (synced ${D.generated_at.slice(11, 16)})` : `On ${niceD(b)}`) : `Over the last <b>${days} days</b>`} you spent <b>${fmtUSD(t.cost)}</b> of API-equivalent compute across <b>${fmtTok(t.tok)}</b> tokens${active > 1 ? ` — about <b>${fmtUSD(t.cost / active)}</b> per active day` : ""}.${bigDay.i >= 0 && days > 1 ? ` Heaviest day: <mark data-h="${T.accent}">${niceD(addD(a, bigDay.i))}</mark> at ${fmtUSD(bigDay.c)}.` : ""}</p>
   ${propsBlock(t)}
   <div class="callouts">
-    <div class="callout" data-h="purple"><div class="ct">${I.dollar}API-equivalent</div><div class="big">${fmtUSD(t.cost)}</div><div class="sub">${deltaChip(ct?.cost, pt?.cost)}<span>${fmtUSD(t.cost / days)}/day</span></div>${sparkline(per.map(p => p.c), "purple")}</div>
+    <div class="callout" data-h="purple"><div class="ct">${I.dollar}API-equivalent</div><div class="big">${fmtUSD(t.cost)}</div><div class="sub">${deltaChip(ct?.cost, pt?.cost)}<span>${days > 1 ? `${fmtUSD(t.cost / days)}/day` : niceD(b)}</span></div>${sparkline(per.map(p => p.c), "purple")}</div>
     <div class="callout" data-h="blue"><div class="ct">${I.layers}Total tokens</div><div class="big">${fmtTok(t.tok)}</div><div class="sub">${deltaChip(ct?.tok, pt?.tok)}<span>${fmtInt(t.req)} requests</span></div>${sparkline(per.map(p => p.t), "blue")}</div>
     <div class="callout" data-h="orange"><div class="ct">${I.pen}Output written</div><div class="big">${fmtTok(t.out)}</div><div class="sub">${deltaChip(ct?.out, pt?.out)}<span>${fmtPct(pct(t.out, t.tok), 2)} of tokens</span></div>${sparkline(per.map(p => p.o), "orange")}</div>
     <div class="callout" data-h="mint"><div class="ct">${I.db}Cache hit rate</div><div class="big">${fmtPct(hit, 1)}</div><div class="sub">${phit != null ? deltaChip(chit, phit) : ""}<span>of input read from cache</span></div>${sparkline(per.map(p => pct(p.cr, p.inp)), "mint")}</div>
