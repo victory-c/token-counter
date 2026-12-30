@@ -336,3 +336,27 @@ def test_malformed_metadata_does_not_abort_rollout(tmp_path, tmp_app_config):
     assert len(events) == 1
     assert events[0].model == "gpt-5.4"
     assert events[0].project_path == "/valid"
+
+
+def test_codex_records_the_chatgpt_plan_per_request(tmp_path, tmp_app_config):
+    cfg, _ = tmp_app_config
+
+    def report(minute: int, total: int, limits) -> dict:
+        usage = {"input_tokens": total, "output_tokens": 0, "total_tokens": total}
+        return {
+            "timestamp": f"2026-04-10T12:{minute:02d}:00Z", "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": limits,
+                        "info": {"last_token_usage": usage, "total_token_usage": usage}},
+        }
+
+    rows = [report(1, 10, None), report(2, 20, {"plan_type": "plus"}), report(3, 30, {"plan_type": None}),
+            report(4, 40, {"plan_type": "edu"})]
+    path = tmp_path / "sessions" / "rollout-2026-04-10T12-00-00-x.jsonl"
+    path.parent.mkdir()
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    adapter = CodexAdapter(cfg, ProviderConfig(enabled=True, source="local_jsonl", paths=[str(path.parent)]))
+    src = DiscoveredSource(provider="codex", path=path.parent, kind="local_rollout_dir", exists=True)
+    events = adapter.parse(src, DateRange(start=date(2026, 4, 1), end=date(2026, 4, 30)))
+    assert {e.timestamp_start.minute: e.account_id for e in events} == {
+        1: None, 2: "chatgpt:plus", 3: "chatgpt:plus", 4: "chatgpt:edu",
+    }

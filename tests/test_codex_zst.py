@@ -119,17 +119,15 @@ def test_compressed_rollouts_are_skipped_without_a_decoder(
     assert "skipped 1 compressed rollout" in caplog.text
 
 
-def test_first_codex_upsert_rekeys_legacy_rows(tmp_path, tmp_app_config):
+def test_codex_upsert_rekeys_legacy_rows(tmp_path, tmp_app_config):
     from dataclasses import replace
 
-    from tokenburn.db import _rekey_codex_rows_once, open_db, upsert_events
+    from tokenburn.db import open_db, upsert_events
 
     cfg, _ = tmp_app_config
     events = _parse(cfg, _write_forked_rollout(tmp_path / "sessions"))
     db_path = tmp_path / "ledger.sqlite"
     db = open_db(db_path)
-    _rekey_codex_rows_once(db)  # nothing to re-key on a fresh ledger
-    db.execute("DELETE FROM applied_migrations")
     legacy = [replace(e, id=f"line-{i}") for i, e in enumerate(events)]
     # The same request ingested twice under two line ids collapses to one row.
     legacy.append(replace(legacy[0], id="line-dup"))
@@ -146,12 +144,18 @@ def test_first_codex_upsert_rekeys_legacy_rows(tmp_path, tmp_app_config):
     db = open_db(db_path)
     assert ids(db) == sorted(e.id for e in legacy)
 
-    # The first Codex write re-keys, so the rescan lands on the same rows.
+    # A Codex write re-keys, so the rescan lands on the same rows.
     upsert_events(db, events)
     assert ids(db) == sorted(e.id for e in events)
-    db.execute("UPDATE usage_events SET id = 'line-later' WHERE id = ?", (events[0].id,))
-    upsert_events(db, events)  # runs once: later rows are not re-keyed again
-    assert len(ids(db)) == len(events) + 1
+
+    # An older install can add line-number rows later. The next write drops them
+    # and keeps the row under the content id.
+    late = {**replace(events[0], id="line-later", input_tokens=999).to_row(), "raw_available": 0}
+    db["usage_events"].insert(late, pk="id")
+    upsert_events(db, events[1:])
+    assert ids(db) == sorted(e.id for e in events)
+    kept = db["usage_events"].get(events[0].id)
+    assert kept["input_tokens"] == events[0].input_tokens
 
 
 def _token_count(ts: str, last: dict, total: dict) -> str:

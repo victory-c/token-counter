@@ -188,7 +188,11 @@ def _rekey_codex_rows(db: sqlite_utils.Database) -> None:
     Codex rewrites rollouts when it compresses or archives them, so ids
     keyed on line numbers changed and a rescan would count those requests
     twice. Every input of the new id is a column, so rows are re-keyed in
-    place; rows that now share an id were duplicate reports and collapse.
+    place; a row whose content id is already taken repeats that request and is
+    dropped.
+
+    Runs before every Codex write, not once: an older install sharing the
+    ledger can add line-number rows at any time.
     """
     from .adapters.codex import codex_event_id
 
@@ -197,28 +201,18 @@ def _rekey_codex_rows(db: sqlite_utils.Database) -> None:
         "reasoning_tokens, total_tokens FROM usage_events "
         "WHERE provider = 'codex' AND source_parser = 'codex_native_jsonl'"
     ).fetchall()
+    taken = {r[0] for r in rows}
     for old_id, session_id, ts, *counts in rows:
         new_id = codex_event_id(
             session_id, datetime.fromisoformat(ts), *(int(n or 0) for n in counts)
         )
-        if new_id != old_id:
-            db.execute("UPDATE OR REPLACE usage_events SET id = ? WHERE id = ?", (new_id, old_id))
-
-
-_CODEX_REKEY = "codex_content_ids"
-
-
-def _rekey_codex_rows_once(db: sqlite_utils.Database) -> None:
-    """Run _rekey_codex_rows the first time Codex events are written.
-
-    Done at write time rather than in open_db, so merely opening the ledger
-    never rewrites it; tracked in its own table, not PRAGMA user_version.
-    """
-    db.execute("CREATE TABLE IF NOT EXISTS applied_migrations (name TEXT PRIMARY KEY)")
-    done = db.execute("SELECT 1 FROM applied_migrations WHERE name = ?", (_CODEX_REKEY,))
-    if done.fetchone() is None:
-        _rekey_codex_rows(db)
-        db.execute("INSERT INTO applied_migrations (name) VALUES (?)", (_CODEX_REKEY,))
+        if new_id == old_id:
+            continue
+        if new_id in taken:
+            db.execute("DELETE FROM usage_events WHERE id = ?", (old_id,))
+        else:
+            db.execute("UPDATE usage_events SET id = ? WHERE id = ?", (new_id, old_id))
+            taken.add(new_id)
 
 
 def open_db(path: Path) -> sqlite_utils.Database:
@@ -284,7 +278,7 @@ def upsert_events(db: sqlite_utils.Database, events: list[UsageEvent]) -> int:
     if not events:
         return 0
     if any(e.provider == "codex" for e in events):
-        _rekey_codex_rows_once(db)
+        _rekey_codex_rows(db)
     rows = []
     for e in events:
         row = e.to_row()

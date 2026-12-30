@@ -59,7 +59,7 @@ of different plans exclusive, or the same usage counts in both.
 | `paid_by` | `you` counts toward your spend. Use `not billed`, or the payer's name, otherwise |
 | `providers` | **Required.** Provider ids, such as `claude_code`, `codex`, `gemini`, `grok` |
 | `models` | Regex the model id must match |
-| `accounts` | Account ids the plan covers (Claude Code only). See below |
+| `accounts` | Account ids the plan covers: Claude organization ids, or `chatgpt:<plan type>` for Codex, such as `chatgpt:plus`. See below |
 | `projects`, `exclude_projects` | Regex on the project name the dashboard shows |
 | `note` | Free text |
 
@@ -83,7 +83,8 @@ price show tokens instead.
 ### `charges` and `pending`: the Spend tab
 
 Add one `charges` row per invoice: `date`, `vendor`, `plan`, `usd`, and an
-optional `note`. Use `usd: 0` for a free month, and `source: user` when you have
+optional `note`. Use `usd: 0` for a free month, with its
+normal price in `list_usd` to show it as "$20 (free)", and `source: user` when you have
 no receipt. The month-by-month view needs at least one charge. `pending` lists subscriptions you know about but have no receipts
 for.
 
@@ -99,6 +100,12 @@ subscription fees, split over the usage they paid for.
 - Plans someone else pays appear separately, after a `+`. `not billed` plans cost $0.
 - A charge goes to your plan from the same `vendor`. Add `covers: <plan id>` to
   pick another plan, or `covers: null` for a charge that is not a subscription.
+
+The Spend tab compares each charge only with the usage in the billing cycle it
+paid for, so a month never counts tools you have no charge for. Plans someone else pays
+are included, labelled with who pays, but stay out of what you paid. Click a
+subscription there, or on the Overview, for every past cycle: fee, tokens,
+API-equivalent value, multiple, and the models and projects behind them.
 
 ### `api_credits`: credits that expire
 

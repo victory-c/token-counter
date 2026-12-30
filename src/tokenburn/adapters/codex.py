@@ -329,6 +329,7 @@ class CodexAdapter(ProviderAdapter):
         seen_meta = False
         inherited = False
         created_ms = 0
+        plan_type: str | None = None
         with _open_rollout(path) as fh:
             for raw_line in fh:
                 line = raw_line.strip()
@@ -372,6 +373,11 @@ class CodexAdapter(ProviderAdapter):
                     continue
                 if payload.get("type") != "token_count":
                     continue
+                # Codex logs name the ChatGPT plan, not the account. Some reports
+                # leave it out; those belong to the plan last seen in the thread.
+                limits = payload.get("rate_limits")
+                if isinstance(limits, dict) and isinstance(limits.get("plan_type"), str):
+                    plan_type = limits["plan_type"]
                 info = payload.get("info") or {}
                 last = info.get("last_token_usage")
                 cumulative = info.get("total_token_usage") or {}
@@ -433,6 +439,7 @@ class CodexAdapter(ProviderAdapter):
                     id=codex_event_id(session_id, ts, cached, output_tokens, reasoning, total),
                     provider=self.id,
                     tool="codex_cli",
+                    account_id=f"chatgpt:{plan_type}" if plan_type else None,
                     model=current_model,
                     session_id=session_id,
                     project_path=project,
