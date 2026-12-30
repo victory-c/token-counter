@@ -152,11 +152,11 @@ def test_cycles_report_their_usage_and_sessions():
 
 
 def test_free_months_are_cycles_of_their_own_when_nothing_was_paid():
-    charges = [{"date": "2026-04-10", "vendor": "V", "plan": "Trial", "usd": 0.0},
+    charges = [{"date": "2026-04-10", "vendor": "V", "plan": "Trial", "usd": 0.0, "list_usd": 20.0},
                {"date": "2026-05-05", "vendor": "V", "plan": "Own", "usd": 30.0}]
     cycles = mod.fee_periods(OWN, [OWN], charges, date(2026, 4, 10), date(2026, 5, 6))
-    assert [(str(c["start"]), str(c["end"]), c["usd"]) for c in cycles] == [
-        ("2026-04-10", "2026-05-04", 0.0), ("2026-05-05", "2026-06-04", 30.0),
+    assert [(str(c["start"]), str(c["end"]), c["usd"], c["list_usd"]) for c in cycles] == [
+        ("2026-04-10", "2026-05-04", 0.0, 20.0), ("2026-05-05", "2026-06-04", 30.0, 0.0),
     ]
 
 
@@ -164,4 +164,4 @@ def test_unbilled_plan_gets_free_cycles():
     plan = {**WORK, "paid_by": "not billed"}
     key = ("2026-05-31", "claude_code", "m", 0, 1)
     fees, cycles = _split({key: _row(1.0)}, [], date(2026, 5, 31), [plan])
-    assert fees == {} and [(c["usd"], c["cost"]) for c in cycles] == [(0.0, 1.0)]
+    assert fees == {} and [(c["usd"], c["list_usd"], c["cost"]) for c in cycles] == [(0.0, 25, 1.0)]

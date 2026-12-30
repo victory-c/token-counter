@@ -83,7 +83,8 @@ price show tokens instead.
 ### `charges` and `pending`: the Spend tab
 
 Add one `charges` row per invoice: `date`, `vendor`, `plan`, `usd`, and an
-optional `note`. Use `usd: 0` for a free month, and `source: user` when you have
+optional `note`. Use `usd: 0` for a free month, with its
+normal price in `list_usd` to show it as "$20 (free)", and `source: user` when you have
 no receipt. The month-by-month view needs at least one charge. `pending` lists subscriptions you know about but have no receipts
 for.
 

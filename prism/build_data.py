@@ -41,8 +41,9 @@ HOME = str(Path.home())
 #            plus usd_per_month, renew_day (1 = calendar month), paid_by
 #            ("you" counts toward your own spend) and optional note.
 #   charges  one row per invoice actually billed: date, vendor, plan, usd. Optional
-#            covers: the plan id whose usage it paid for, or none. By default it is
-#            your plan from the same vendor (see fee_periods).
+#            list_usd: the normal price of a free month; covers: the
+#            plan id whose usage it paid for, or none (default: your plan from
+#            the same vendor, see fee_periods).
 #   pending  subscriptions known to exist but not yet backed by receipts.
 #   api_credits  {vendor, grants: [{granted, expires, usd, name, remaining?}],
 #            daily: [{date, product, usd}]}: Console credits and what drew on them.
@@ -69,6 +70,8 @@ def load_subscriptions(path: Path) -> dict:
     for c in out["charges"]:
         c["date"] = str(c["date"])
         c["usd"] = float(c.get("usd") or 0)
+        if c.get("list_usd") is not None:
+            c["list_usd"] = float(c["list_usd"])
     out["charges"].sort(key=lambda c: (c["date"], c.get("vendor", "")))
     # API credits (e.g. the monthly Console credit bundled with Claude Ultra):
     # grants plus the daily list cost drawn against them.
@@ -125,6 +128,7 @@ def fee_periods(plan: dict, plans: list[dict], charges: list[dict], first_use: d
     mine = [p for p in plans if p.get("paid_by") == "you"]
     paid: dict[date, float] = {}
     label: dict[date, str] = {}
+    listed: dict[date, float] = {}  # normal price of a free month
     if plan in mine:
         for c in charges:
             if "covers" in c:
@@ -137,10 +141,12 @@ def fee_periods(plan: dict, plans: list[dict], charges: list[dict], first_use: d
                 day = date.fromisoformat(c["date"])
                 if day not in paid or c["usd"] > paid[day]:
                     label[day] = c.get("plan")
+                    listed[day] = c.get("list_usd") or 0.0
                 paid[day] = paid.get(day, 0) + c["usd"]
 
     def period(start: date, end: date, usd: float, est: bool) -> dict:
-        return {"start": start, "end": end - timedelta(days=1), "usd": usd, "est": est,
+        free = 0.0 if usd else listed.get(start, (plan.get("usd_per_month") or 0.0) if est else 0.0)
+        return {"start": start, "end": end - timedelta(days=1), "usd": usd, "est": est, "list_usd": free,
                 "label": label.get(start, plan.get("name"))}
 
     renew = plan.get("renew_day") or 1
@@ -205,7 +211,7 @@ def split_fees(daily: dict, projects: list[str], plans: list[dict], charges: lis
                     fees[k][0 if payer == "you" else 1] += usd * w / total
             summary.append({
                 "id": plan.get("id"), "plan": plan.get("name"), "label": per["label"], "paid_by": payer,
-                "start": a, "end": b, "usd": per["usd"], "counted": round(usd, 4), "est": per["est"],
+                "start": a, "end": b, "usd": per["usd"], "list_usd": per["list_usd"], "counted": round(usd, 4), "est": per["est"],
                 "used": bool(total), "cost": round(sum(v[4] for _, v in used), 4),
                 "tokens": sum(sum(v[:4]) for _, v in used),
                 "unpriced": sum(sum(v[:4]) for _, v in used if not v[4]),
