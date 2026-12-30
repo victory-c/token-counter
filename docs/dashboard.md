@@ -100,6 +100,11 @@ subscription fees, split over the usage they paid for.
 - A charge goes to your plan from the same `vendor`. Add `covers: <plan id>` to
   pick another plan, or `covers: null` for a charge that is not a subscription.
 
+The Spend tab compares each charge only with the usage in the billing cycle it
+paid for, so a month never counts tools you have no charge for. Click a
+subscription there, or on the Overview, for every past cycle: fee, tokens,
+API-equivalent value, multiple, and the models and projects behind them.
+
 ### `api_credits`: credits that expire
 
 `grants` are credits you received: `name`, `usd`, `granted`, `expires`, and

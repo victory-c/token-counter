@@ -138,3 +138,30 @@ def test_unpriced_model_beside_priced_ones_uses_the_average_price():
     a, b = ("2026-05-31", "claude_code", "m", 0, 1), ("2026-05-31", "claude_code", "new", 0, 1)
     fees, _ = _split({a: _row(8.0, 400), b: _row(0.0, 100)}, [], date(2026, 5, 31), [WORK])
     assert fees == {a: [0, 20.0], b: [0, 5.0]}
+
+
+def test_cycles_report_their_usage_and_sessions():
+    a, b, late = [(d, "claude_code", "m", 0, 0) for d in ("2026-05-12", "2026-05-13", "2026-06-11")]
+    charges = [{"date": "2026-05-10", "vendor": "V", "plan": "Old name", "usd": 20.0}]
+    seen = {a: {"s1", "s2"}, b: {"s2"}, late: {"s3"}}
+    _, cycles = mod.split_fees({a: _row(3.0, 10), b: _row(1.0, 5), late: _row(9.0, 7)}, ["game"],
+                               [OWN], charges, date(2026, 6, 12), seen)
+    assert [(c["id"], c["label"], c["cost"], c["tokens"], c["sessions"]) for c in cycles] == [
+        ("own", "Old name", 4.0, 15, 2), ("own", "Own", 9.0, 7, 1),
+    ]
+
+
+def test_free_months_are_cycles_of_their_own_when_nothing_was_paid():
+    charges = [{"date": "2026-04-10", "vendor": "V", "plan": "Trial", "usd": 0.0},
+               {"date": "2026-05-05", "vendor": "V", "plan": "Own", "usd": 30.0}]
+    cycles = mod.fee_periods(OWN, [OWN], charges, date(2026, 4, 10), date(2026, 5, 6))
+    assert [(str(c["start"]), str(c["end"]), c["usd"]) for c in cycles] == [
+        ("2026-04-10", "2026-05-04", 0.0), ("2026-05-05", "2026-06-04", 30.0),
+    ]
+
+
+def test_unbilled_plan_gets_free_cycles():
+    plan = {**WORK, "paid_by": "not billed"}
+    key = ("2026-05-31", "claude_code", "m", 0, 1)
+    fees, cycles = _split({key: _row(1.0)}, [], date(2026, 5, 31), [plan])
+    assert fees == {} and [(c["usd"], c["cost"]) for c in cycles] == [(0.0, 1.0)]

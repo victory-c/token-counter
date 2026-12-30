@@ -124,6 +124,7 @@ def fee_periods(plan: dict, plans: list[dict], charges: list[dict], first_use: d
     """
     mine = [p for p in plans if p.get("paid_by") == "you"]
     paid: dict[date, float] = {}
+    label: dict[date, str] = {}
     if plan in mine:
         for c in charges:
             if "covers" in c:
@@ -134,16 +135,27 @@ def fee_periods(plan: dict, plans: list[dict], charges: list[dict], first_use: d
                 covered = (named or same or [{}])[0].get("id")
             if covered is not None and covered == plan.get("id"):
                 day = date.fromisoformat(c["date"])
+                if day not in paid or c["usd"] > paid[day]:
+                    label[day] = c.get("plan")
                 paid[day] = paid.get(day, 0) + c["usd"]
+
+    def period(start: date, end: date, usd: float, est: bool) -> dict:
+        return {"start": start, "end": end - timedelta(days=1), "usd": usd, "est": est,
+                "label": label.get(start, plan.get("name"))}
+
     renew = plan.get("renew_day") or 1
     out = []
     # Free months pay for nothing, so they never cut a paid month short.
     starts = sorted(d for d, usd in paid.items() if usd)
     for i, start in enumerate(starts):
-        end = add_month(start, start.day)
-        if i + 1 < len(starts):
-            end = min(end, starts[i + 1])
-        out.append({"start": start, "end": end - timedelta(days=1), "usd": paid[start], "est": False})
+        end = min([add_month(start, start.day), *starts[i + 1 : i + 2]])
+        out.append(period(start, end, paid[start], False))
+    # A free month counts where no paid one was running.
+    for start in (d for d, usd in paid.items() if not usd):
+        if not any(p["start"] <= start <= p["end"] for p in out if p["usd"]):
+            end = min([add_month(start, start.day), *(d for d in paid if d > start)])
+            out.append(period(start, end, 0.0, False))
+    out.sort(key=lambda p: p["start"])
     if paid:
         start = add_month(max(paid), renew if abs(max(paid).day - renew) <= 3 else max(paid).day)
     else:
@@ -151,28 +163,28 @@ def fee_periods(plan: dict, plans: list[dict], charges: list[dict], first_use: d
         if start > first_use:
             prev = first_use.replace(day=1) - timedelta(days=1)
             start = prev.replace(day=min(renew, prev.day))
-    while start <= today and plan.get("usd_per_month"):
+    usd = 0.0 if plan.get("paid_by") == "not billed" else plan.get("usd_per_month") or 0.0
+    while start <= today:
         end = add_month(start, renew)
-        out.append({"start": start, "end": end - timedelta(days=1), "usd": plan["usd_per_month"], "est": True})
+        out.append(period(start, end, usd, True))
         start = end
     return out
 
 
-def split_fees(daily: dict, projects: list[str], plans: list[dict], charges: list[dict], today: date):
+def split_fees(daily: dict, projects: list[str], plans: list[dict], charges: list[dict], today: date,
+               key_sessions: dict | None = None):
     """Split each subscription payment over the usage it paid for.
 
     Every payment goes to its period's rows in proportion to API-equivalent cost.
     Rows whose model has no price yet count at the period's average price per
     token, so a new model is not shown as free. A period still running counts only the
     days passed so far. Returns {daily key: [paid by you, paid by others]} and
-    one summary per period.
+    one summary per period, with what the period's usage came to.
     """
     fees: dict[tuple, list[float]] = defaultdict(lambda: [0.0, 0.0])
     summary = []
     for plan in plans:
         payer = plan.get("paid_by")
-        if payer == "not billed":
-            continue
         rows = [(k, v) for k, v in daily.items() if plan_covers(plan, k[1], k[2], projects[k[3]], k[4])]
         if not rows:
             continue
@@ -189,11 +201,15 @@ def split_fees(daily: dict, projects: list[str], plans: list[dict], charges: lis
             weights = [(k, v[4] or sum(v[:4]) * avg) for k, v in used]
             total = sum(w for _, w in weights)
             for k, w in weights:
-                if total:
+                if total and usd:
                     fees[k][0 if payer == "you" else 1] += usd * w / total
             summary.append({
-                "plan": plan.get("name"), "paid_by": payer, "start": a, "end": b, "usd": per["usd"],
-                "counted": round(usd, 4), "est": per["est"], "used": bool(total),
+                "id": plan.get("id"), "plan": plan.get("name"), "label": per["label"], "paid_by": payer,
+                "start": a, "end": b, "usd": per["usd"], "counted": round(usd, 4), "est": per["est"],
+                "used": bool(total), "cost": round(sum(v[4] for _, v in used), 4),
+                "tokens": sum(sum(v[:4]) for _, v in used),
+                "unpriced": sum(sum(v[:4]) for _, v in used if not v[4]),
+                "sessions": len(set().union(*((key_sessions or {}).get(k, ()) for k, _ in used))),
             })
     return fees, summary
 
@@ -285,6 +301,7 @@ def main() -> None:
     daily = defaultdict(lambda: [0, 0, 0, 0, 0.0, 0])  # in, out, cw, cr, cost, req
     hourly = defaultdict(lambda: [0, 0.0, 0])  # tokens, cost, req
     sessions: dict[tuple[str, str], dict] = {}
+    key_sessions: dict[tuple, set] = defaultdict(set)
     models: dict[str, dict] = {}
     proj_idx: dict[str, int] = {}
     proj_cache: dict[str | None, tuple[str, str, bool]] = {}
@@ -371,6 +388,7 @@ def main() -> None:
         # Account: -1 when unknown, -2 when known but on none of the plans.
         acct = acct_idx.get(r["account_id"], -2) if r["account_id"] else -1
         key = (date, prov, model, pi, acct)
+        key_sessions[key].add((sid, prov))
         s["_keys"][key][0] += cost
         s["_keys"][key][1] += tot
         d = daily[key]
@@ -384,7 +402,8 @@ def main() -> None:
     now = datetime.now(tz)
     last_day = max([now.date().isoformat(), *(k[0] for k in daily)])
     fees, periods = split_fees(
-        daily, list(proj_idx), subs["plans"], subs["charges"], datetime.fromisoformat(last_day).date()
+        daily, list(proj_idx), subs["plans"], subs["charges"], datetime.fromisoformat(last_day).date(),
+        key_sessions,
     )
 
     sess_out = []
