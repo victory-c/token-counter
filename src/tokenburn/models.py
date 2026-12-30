@@ -36,7 +36,8 @@ class UsageEvent:
     confidence: Confidence
 
     account_plan: str | None = None
-    # Provider account (for Claude: the organization id) the request ran under.
+    # Provider account (Claude: the organization id; Codex: "chatgpt:<plan type>")
+    # the request ran under.
     account_id: str | None = None
     model: str | None = None
     model_alias: str | None = None

@@ -659,7 +659,7 @@ function sumRows(rows) {
 }
 // Subscription fees, split by build_data over the usage they paid for.
 const fmtFee = v => v > 0 && v < .005 ? "<$0.01" : v ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "$0";
-const feePayers = () => [...new Set((D.fees || []).filter(f => f.paid_by !== "you").map(f => f.paid_by))].join(", ") || "others";
+const feePayers = () => [...new Set((D.fees || []).filter(f => f.paid_by !== "you" && f.usd).map(f => f.paid_by))].join(", ") || "others";
 const feeCell = o => (o.fee || !o.feeo ? fmtFee(o.fee) : "") + (o.feeo ? `<span class="faint" title="Paid by ${esc(feePayers())}">${o.fee ? " " : ""}+${fmtFee(o.feeo)}</span>` : "");
 const FEE_TIP = "Your subscription fees, split by each billing cycle's API-equivalent usage. + is paid by someone else.";
 function sessionsIn() {
@@ -1056,7 +1056,7 @@ function spendBars(el, months) {
   el.innerHTML = s + `</g></svg>`;
   el.querySelectorAll(".hit").forEach(r => {
     r.onmouseenter = r.onmousemove = e => { const o = months[+r.dataset.i];
-      const lines = o.items.map(c => `<div class="tr2"><span class="dot" style="background:${hsl(vhue(c.vendor), "x")}"></span><span>${esc(c.plan)}${c.by ? ` (paid by ${esc(c.by)})` : ""}</span><span class="v">${c.usd ? fmtUSD(c.usd) : freeTxt(c)}${o.cyc(c) ? ` → ${fmtUSD(o.cyc(c).cost)}` : ""}</span></div>`).join("");
+      const lines = o.items.map(c => `<div class="tr2"><span class="dot" style="background:${hsl(vhue(c.vendor), "x")}"></span><span>${esc(c.plan)}${c.by ? ` (paid by ${esc(c.by)})` : ""}</span><span class="v">${c.usd ? fmtUSD(c.usd) : c.by ? "—" : freeTxt(c)}${o.cyc(c) ? ` → ${fmtUSD(o.cyc(c).cost)}` : ""}</span></div>`).join("");
       showTip(e, `<div class="tt">${ymLabel(o.k)}</div>${lines || '<div class="faint">No charges</div>'}<div class="tot"><span>You paid</span><span>${fmtUSD(o.paid)}</span></div><div class="tr2 faint"><span></span><span>API-eq of those cycles</span><span class="v">${fmtUSD(o.use)}</span></div>`); };
     r.onmouseleave = hideTip;
   });
@@ -1106,7 +1106,7 @@ function planHistoryList() {
     <div class="card plans">${list.map(({ p, part, worth, n, usd, cost, tok }) => `<div class="plan" data-h="${p.paid_by === "you" ? vhue(p.vendor) : "grey"}" ${planLink(p.id)}>
       <div class="n"><div class="pn">${esc(p.name)}</div><div class="k">${n} cycle${n > 1 ? "s" : ""}${payerNote(p) ? ` · ${esc(payerNote(p))}` : ""}</div></div>
       <div class="m"><div class="k"><b class="mono">${fmtUSD(usd)}</b> in fees${worth ? ` + ${fmtUSD(worth)} (free)` : ""} → <b class="mono">${cost ? fmtUSD(cost) : "—"}</b> API-equivalent · <b class="mono">${fmtTok(tok)}</b> tokens${part ? ` (${fmtPct(part)} have no public price)` : ""}</div></div>
-      <div class="r"><div class="bign">${cost && !part ? multOf(cost, usd || worth) : tok ? fmtTok(tok) : "—"}</div><div class="k">${cost && !part ? usd ? "of the fees" : "of the normal price" : "tokens"}</div></div></div>`).join("")}</div>`;
+      <div class="r"><div class="bign">${cost && !part ? multOf(cost, usd || worth) : tok ? fmtTok(tok) : "—"}</div><div class="k">${cost && !part ? usd ? "of the fees" : worth ? "of the normal price" : "no price" : "tokens"}</div></div></div>`).join("")}</div>`;
 }
 function cycleBars(el, list, sel) {
   const val = o => S.metric === "cost" ? o.t.cost : S.metric === "tok" ? o.t.tok : o.t.out;
@@ -1134,7 +1134,7 @@ function viewPlan(p) {
   const best = list.filter(o => o.f.usd && o.t.cost && !partial([o.f])).sort((x, y) => y.t.cost / y.f.usd - x.t.cost / x.f.usd)[0];
   const outside = sumRows(hits.filter(r => !list.some(o => r[0] >= o.f.start && r[0] <= o.f.end)));
   const hit = t => t.tok ? fmtPct(pct(t.cr, t.in + t.cw + t.cr), 1) : "—", perM = (usd, t) => usd && t.tok ? fmtFee(usd / t.tok * 1e6) : "—";
-  const payer = payerNote(p), feeTxt = f => f.usd ? `$${f.usd.toFixed(2)}${f.est && p.paid_by === "you" ? ' <span class="faint" title="No receipt yet: the plan price">est.</span>' : ""}` : freeTxt(f);
+  const payer = payerNote(p), feeTxt = f => f.usd ? `$${f.usd.toFixed(2)}${f.est && p.paid_by === "you" ? ' <span class="faint" title="No receipt yet: the plan price">est.</span>' : ""}` : payer && p.paid_by !== "not billed" ? "—" : freeTxt(f);
   const tag = o => o.live ? ' <span class="faint">so far</span>' : "";
   const group = key => { const g = {}; for (const r of cur.rows) { const o = (g[r[key]] ||= { k: r[key], rows: [], d: new Set() }); o.rows.push(r); o.d.add(r[0]); }
     return Object.values(g).map(o => ({ ...o, t: sumRows(o.rows) })).sort((x, y) => y.t.cost - x.t.cost || y.t.tok - x.t.tok); };
@@ -1146,7 +1146,7 @@ function viewPlan(p) {
     </tbody></table></div>`; };
   const seg = `<span class="seg" data-metric>${[["cost", "$"], ["tok", "tokens"], ["out", "output"]].map(([k, l]) => `<button class="${S.metric === k ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</span>`;
   $("#note").innerHTML = `<button class="back" id="planBack">← Spend</button><h1 data-ol="${esc(p.name)}">${esc(p.name)}</h1>
-    <p class="lede">Over <b>${list.length}</b> billing cycles, <b>${fmtUSD(fees)}</b> in fees${payer ? ` (${esc(payer)})` : ""} got <b>${fmtTok(sum.tok)}</b> tokens${sum.cost ? `, worth <b>${fmtUSD(sum.cost)}</b> at API prices${part ? `, not counting the ${fmtPct(part)} of tokens on models with no public price` : ""}` : ". These models have no public API price"}.${best && list.length > 1 ? ` Best paid cycle: <mark data-h="${T.accent}">${niceD(best.f.start)} → ${niceD(best.f.end)}</mark> at <b>${multOf(best.t.cost, best.f.usd)}</b>.` : ""} This page ignores the date range and filters.</p>
+    <p class="lede">Over <b>${list.length}</b> billing cycle${list.length > 1 ? "s" : ""}, <b>${fmtUSD(fees)}</b> in fees${payer ? ` (${esc(payer)})` : ""} got <b>${fmtTok(sum.tok)}</b> tokens${sum.cost ? `, worth <b>${fmtUSD(sum.cost)}</b> at API prices${part ? `, not counting the ${fmtPct(part)} of tokens on models with no public price` : ""}` : ". These models have no public API price"}.${best && list.length > 1 ? ` Best paid cycle: <mark data-h="${T.accent}">${niceD(best.f.start)} → ${niceD(best.f.end)}</mark> at <b>${multOf(best.t.cost, best.f.usd)}</b>.` : ""} This page ignores the date range and filters.</p>
     <div class="callouts">
       <div class="callout" data-h="${T.accent}"><div class="ct">${I.dollar}Fees</div><div class="big">${fmtUSD(fees)}</div><div class="sub"><span>${list.filter(o => o.f.usd).length} paid · ${list.filter(o => !o.f.usd).length} free cycles${freeWorth(list.map(o => o.f)) ? ` worth ${fmtUSD(freeWorth(list.map(o => o.f)))}` : ""}</span></div></div>
       <div class="callout" data-h="purple"><div class="ct">${I.zap}API-equivalent</div><div class="big">${sum.cost ? fmtUSD(sum.cost) : "—"}</div><div class="sub"><span>${part ? `${fmtPct(part)} of tokens unpriced` : fees && sum.cost ? `${multOf(sum.cost, fees)} the fees` : sum.cost ? "free" : "no public price"}</span></div></div>
@@ -1187,12 +1187,12 @@ function viewSpend() {
   // with other tools. A cycle belongs to the month it was charged in.
   const billed = (D.fees || []).filter(f => f.paid_by === "you" && !f.est);
   // Plans someone else pays for you count too, always labelled with who pays.
-  const sponsored = (D.fees || []).filter(f => f.paid_by !== "you" && f.usd && f.end >= C[0].date);
+  const sponsored = (D.fees || []).filter(f => f.paid_by !== "you" && f.paid_by !== "not billed" && f.used && f.end >= C[0].date);
   const gifts = sponsored.map(f => ({ date: f.start, vendor: plans.find(p => p.id === f.id)?.vendor, plan: f.label, usd: f.usd, by: f.paid_by, cycle: f }));
   const lines = [...C, ...gifts].sort((x, y) => x.date.localeCompare(y.date));
   const cycleOf = c => c.cycle || billed.find(f => f.start === c.date && f.label === c.plan);
   const counted = [...billed, ...sponsored], sumBy = (l, k) => l.reduce((s2, o) => s2 + o[k], 0);
-  const byTxt = c => c.by ? ` (paid by ${c.by})` : "", chip = c => `${c.plan} · ${c.usd ? price2(c.usd) + byTxt(c) : freeTxt(c)}`;
+  const byTxt = c => c.by ? ` (paid by ${c.by})` : "", chip = c => `${c.plan}${c.usd ? ` · ${price2(c.usd)}` : c.by ? "" : ` · ${freeTxt(c)}`}${byTxt(c)}`;
   const months = keys.map(k => { const items = lines.filter(c => ym(c.date) === k), v = {};
     for (const c of items) { const g = c.by ? `Paid by ${c.by}` : c.vendor; v[g] = (v[g] || 0) + c.usd; }
     return { k, items, v, cyc: cycleOf, paid: sumBy(items.filter(c => !c.by), "usd"), other: sumBy(items.filter(c => c.by), "usd"), free: items.some(c => !c.usd), use: counted.filter(f => ym(f.start) === k).reduce((s2, f) => s2 + f.cost, 0) }; });
@@ -1207,7 +1207,7 @@ function viewSpend() {
   const others = plans.filter(p => p.paid_by !== "you");
   const vendorLine = vlist.filter(([, v]) => v).map(([vn, v]) => `${mk(vn, vhue(vn), "sm")} ${fmtUSD(v)}`).join(" · ");
   const other = sumBy(gifts, "usd"), mult = paid + other ? use / (paid + other) : 0;
-  const payers = [...new Set(gifts.map(c => c.by))].map(esc).join(", "), plus = v => v ? ` <span class="faint" title="Paid by ${payers}">+${price2(v)}</span>` : "";
+  const payers = [...new Set(gifts.filter(c => c.usd).map(c => c.by))].map(esc).join(", "), plus = v => v ? ` <span class="faint" title="Paid by ${payers}">+${price2(v)}</span>` : "";
   const all = D.daily.reduce((s2, r) => s2 + (r[0] >= C[0].date ? r[8] : 0), 0);
   const rest = (D.fees || []).filter(f => !counted.includes(f) && f.end >= C[0].date).reduce((o, f) => { o[f.plan] = (o[f.plan] || 0) + f.cost; return o; }, {});
   const noPlan = all - use - Object.values(rest).reduce((x, y) => x + y, 0);
@@ -1234,7 +1234,7 @@ function viewSpend() {
     <div class="card plans">${P.map(p => `<div class="plan" data-h="${p.usd_per_month ? vhue(p.vendor) : "grey"}"><div class="n"><div class="pn">${esc(p.plan)}</div><div class="k">${esc(p.vendor)}</div></div><div class="m"><div class="k">${esc(p.note || "")}</div></div><div class="r"><div class="bign">${p.usd_per_month ? fmtUSD(p.usd_per_month) : "$0"}</div><div class="k">per month</div></div></div>`).join("")}</div>` : ""}
     <h2 data-ol="All charges">All charges</h2>
     <div class="tblwrap"><table><thead><tr><th>Date</th><th>Vendor</th><th>Plan</th><th class="r">Amount</th><th class="r">API-eq of its cycle</th><th>Note</th></tr></thead><tbody>
-    ${lines.slice().reverse().map(c => `<tr><td class="mono">${esc(c.date)}</td><td>${mk(c.vendor, vhue(c.vendor), "sm")}</td><td>${esc(c.plan)}</td><td class="r num">${c.usd ? "$" + c.usd.toFixed(2) : freeTxt(c)}</td><td class="r num">${cycleOf(c) ? fmtUSD(cycleOf(c).cost) : "—"}</td><td class="muted">${c.by ? `paid by ${esc(c.by)}, at the plan price` : esc(c.note || "")}${c.source === "user" ? `${c.note ? " · " : ""}no receipt yet` : ""}</td></tr>`).join("")}
+    ${lines.slice().reverse().map(c => `<tr><td class="mono">${esc(c.date)}</td><td>${mk(c.vendor, vhue(c.vendor), "sm")}</td><td>${esc(c.plan)}</td><td class="r num">${c.usd ? "$" + c.usd.toFixed(2) : c.by ? "—" : freeTxt(c)}</td><td class="r num">${cycleOf(c) ? fmtUSD(cycleOf(c).cost) : "—"}</td><td class="muted">${c.by ? `paid by ${esc(c.by)}${c.usd ? ", at the plan price" : ""}` : esc(c.note || "")}${c.source === "user" ? `${c.note ? " · " : ""}no receipt yet` : ""}</td></tr>`).join("")}
     </tbody></table></div>`;
   const vs = spendBars($("#spendBars"), months);
   $("#spendLegend").innerHTML = vs.map(v => mk(v, vhue(v), "sm")).join("");

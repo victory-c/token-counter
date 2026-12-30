@@ -59,7 +59,7 @@ of different plans exclusive, or the same usage counts in both.
 | `paid_by` | `you` counts toward your spend. Use `not billed`, or the payer's name, otherwise |
 | `providers` | **Required.** Provider ids, such as `claude_code`, `codex`, `gemini`, `grok` |
 | `models` | Regex the model id must match |
-| `accounts` | Account ids the plan covers (Claude Code only). See below |
+| `accounts` | Account ids the plan covers: Claude organization ids, or `chatgpt:<plan type>` for Codex, such as `chatgpt:plus`. See below |
 | `projects`, `exclude_projects` | Regex on the project name the dashboard shows |
 | `note` | Free text |
 
