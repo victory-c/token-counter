@@ -59,8 +59,22 @@ of different plans exclusive, or the same usage counts in both.
 | `paid_by` | `you` counts toward your spend. Use `not billed`, or the payer's name, otherwise |
 | `providers` | **Required.** Provider ids, such as `claude_code`, `codex`, `gemini`, `grok` |
 | `models` | Regex the model id must match |
+| `accounts` | Account ids the plan covers (Claude Code only). See below |
 | `projects`, `exclude_projects` | Regex on the project name the dashboard shows |
 | `note` | Free text |
+
+Use `accounts` when you have two Claude plans, such as your own and a work seat,
+and use both in the same projects. The scan records the organization each Claude
+Code request ran under when the logs name it, and a session resumed under another
+login is split at the switch. For those requests `accounts` decides alone;
+`projects` and `exclude_projects` only sort requests with no known account, such
+as terminal sessions from older Claude Code versions. List the ids in your ledger:
+
+```bash
+sqlite3 ~/.tokenburn/tokenburn.sqlite "SELECT account_id, project_path, COUNT(*) FROM usage_events WHERE provider = 'claude_code' GROUP BY 1, 2"
+```
+
+`data.json` refers to these accounts by number, not by id.
 
 The multiple is API-equivalent usage divided by the price: what you pay for your
 own plans, the list price for the others. Plans whose models have no public API

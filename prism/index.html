@@ -957,8 +957,9 @@ function planMatcher(p) {
   const rx = k => p[k] ? new RegExp(p[k], "i") : null;
   const mr = rx("models"), pr = rx("projects"), xr = rx("exclude_projects");
   const provs = new Set(p.providers || (p.provider ? [p.provider] : []));
-  return r => provs.has(r[1]) && (!mr || mr.test(r[2])) &&
-    (!pr || pr.test(D.projects[r[3]] || "")) && (!xr || !xr.test(D.projects[r[3]] || ""));
+  // A known account settles it; project names only sort usage with no account.
+  return r => provs.has(r[1]) && (!mr || mr.test(r[2])) && (p.accounts && r[10] !== -1 ? p.accounts.includes(r[10]) :
+    (!pr || pr.test(D.projects[r[3]] || "")) && (!xr || !xr.test(D.projects[r[3]] || "")));
 }
 // The cycle containing `iso` for a plan that renews on day rd of each month.
 function planCycle(rd, iso) {
@@ -972,9 +973,9 @@ function planCycle(rd, iso) {
 function planStats(p) {
   const m = planMatcher(p), c = planCycle(p.renew_day || 1, ANCHOR);
   const el = diffD(c.s, ANCHOR) + 1;
-  let spend = 0, full = 0, tok = 0;
+  let spend = 0, full = 0, tok = 0; const by = {};
   for (const r of D.daily) if (r[0] >= c.s && r[0] <= ANCHOR && m(r)) {
-    spend += r[8]; tok += r[4] + r[5] + r[6] + r[7]; if (!PARTIAL || r[0] < ANCHOR || el === 1) full += r[8];
+    spend += r[8]; by[r[3]] = (by[r[3]] || 0) + r[8]; tok += r[4] + r[5] + r[6] + r[7]; if (!PARTIAL || r[0] < ANCHOR || el === 1) full += r[8];
   }
   // pace from complete days only; today is still running
   const fullDays = PARTIAL && el > 1 ? el - 1 : el;
@@ -982,7 +983,8 @@ function planStats(p) {
   let last = 0; for (const r of D.daily) if (r[0] >= prev.s && r[0] <= prev.e && m(r)) last += r[8];
   // plans someone else pays are compared with the list price
   const base = p.paid_by === "you" ? p.usd_per_month : p.list_usd_per_month || p.usd_per_month;
-  return { c, el, spend, tok, proj: full / fullDays * c.len, last, mult: base ? spend / base : null };
+  const top = Object.entries(by).filter(x => x[1] >= .5).sort((x, y) => y[1] - x[1]);
+  return { c, el, spend, tok, top, proj: Math.max(spend, full / fullDays * c.len), last, mult: base ? spend / base : null };
 }
 function planCallout() {
   const plans = D.plans || [];
@@ -1002,7 +1004,8 @@ function planCallout() {
       <div class="n"><div class="pn">${esc(p.name)}</div><div class="k">${price(p.usd_per_month)}/mo${p.list_usd_per_month && p.list_usd_per_month !== p.usd_per_month ? ` (list ${price(p.list_usd_per_month)})` : ""} · ${payer}${p.note ? ` · ${esc(p.note)}` : ""}</div></div>
       <div class="m"><div class="cap"><span>billing cycle · day ${x.el} of ${x.c.len}</span><span class="mono">${niceD(x.c.s)} → ${niceD(x.c.e)}</span></div>
         <div class="meter" title="${fmtPct(x.el / x.c.len)} of the billing cycle has passed"><i style="width:${(x.el / x.c.len * 100).toFixed(1)}%"></i></div>
-        <div class="k" style="margin-top:6px">${unpriced ? `<b class="mono">${fmtTok(x.tok)}</b> tokens so far · no public API price for these models` : `<b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}`}</div></div>
+        <div class="k" style="margin-top:6px">${unpriced ? `<b class="mono">${fmtTok(x.tok)}</b> tokens so far · no public API price for these models` : `<b class="mono">${fmtUSD(x.spend)}</b> used so far · ${pace} · last cycle ${fmtUSD(x.last)}`}</div>
+        ${p.accounts && x.top.length ? `<div class="k">${x.top.slice(0, 3).map(([i, v]) => `${esc(D.projects[i])} <span class="mono">${fmtUSD(v)}</span>`).join(" · ")}${x.top.length > 3 ? ` · ${x.top.length - 3} more` : ""}</div>` : ""}</div>
       <div class="r"><div class="bign">${unpriced ? fmtTok(x.tok) : x.mult == null ? "—" : x.mult.toFixed(1) + "×"}</div><div class="k">${unpriced ? "tokens" : x.mult == null ? "free plan" : you ? "of what you pay" : "of list price"}</div></div>
     </div>`;
   }).join("");
