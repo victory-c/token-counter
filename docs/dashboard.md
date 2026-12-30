@@ -87,6 +87,19 @@ optional `note`. Use `usd: 0` for a free month, and `source: user` when you have
 no receipt. The month-by-month view needs at least one charge. `pending` lists subscriptions you know about but have no receipts
 for.
 
+Charges also feed **Sub cost** in the Projects, Models and Sessions tables: your
+subscription fees, split over the usage they paid for.
+
+- A charge pays for the month from its date, or until the next charge for that
+  plan if it comes sooner. It is split by each row's share of the plan's
+  API-equivalent usage in that period. Models with no price yet count at the
+  period's average price per token.
+- A period still running counts only the days passed so far.
+- Renewals after the last recorded charge use the plan's `usd_per_month`.
+- Plans someone else pays appear separately, after a `+`. `not billed` plans cost $0.
+- A charge goes to your plan from the same `vendor`. Add `covers: <plan id>` to
+  pick another plan, or `covers: null` for a charge that is not a subscription.
+
 ### `api_credits`: credits that expire
 
 `grants` are credits you received: `name`, `usd`, `granted`, `expires`, and

@@ -263,15 +263,16 @@ mark, .mk {
 .dlist .r { display: grid; grid-template-columns: 10px 1fr auto auto; gap: 8px; align-items: center; padding: 2px 6px; border-radius: var(--r-s); cursor: pointer; }
 .dlist .r:hover { background: var(--hover); }
 .dlist .r .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dlist .r .v { font-family: var(--font-mono); font-size: 12px; }
+.dlist .r .v { font-family: var(--font-mono); font-size: 12px; text-align: right; }
 .dlist .r .p { font-family: var(--font-mono); font-size: 11px; color: var(--text-faint); width: 38px; text-align: right; }
 
 .bars { display: flex; flex-direction: column; gap: 2px; }
-.bar { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 10px; align-items: center; padding: 4px 6px; border-radius: var(--r-s); cursor: pointer; font-size: 13.5px; }
+.bar { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 10px; align-items: center; padding: 4px 6px; border-radius: var(--r-s); cursor: pointer; font-size: 13.5px; }
 .bar:hover { background: var(--hover); }
 .bar .track { position: relative; height: 22px; display: flex; align-items: center; min-width: 0; }
 .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: var(--r-s); background: hsla(var(--t), .38); box-shadow: inset 0 0 0 1px hsla(var(--t), .55); }
 .bar .nm { position: relative; padding-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; gap: 6px; align-items: center; min-width: 0; }
+.bar .v .faint, .dlist .v .faint { font-size: 11px; white-space: nowrap; }
 .bar .v { font-family: var(--font-mono); font-size: 12.5px; text-align: right; }
 
 /* tables */
@@ -637,7 +638,7 @@ function deltaWindows() {
   const [a, b] = bounds(), n = diffD(a, b) + 1, end = PARTIAL && b === ANCHOR && n > 1 ? addD(b, -1) : b;
   return [[a, end], [addD(a, -n), addD(end, -n)]];
 }
-// daily row: [date, provider, model, projIdx, in, out, cw, cr, cost, req]
+// daily row: [date, provider, model, projIdx, in, out, cw, cr, cost, req, account, fee, feeOther]
 function match(r, from, to, opts = {}) {
   if (r[0] < from || r[0] > to) return false;
   if (S.provider && r[1] !== S.provider) return false;
@@ -647,10 +648,15 @@ function match(r, from, to, opts = {}) {
 }
 function rowsIn(from, to, opts) { return D.daily.filter(r => match(r, from, to, opts)); }
 function sumRows(rows) {
-  const t = { in: 0, out: 0, cw: 0, cr: 0, cost: 0, req: 0, tok: 0 };
-  for (const r of rows) { t.in += r[4]; t.out += r[5]; t.cw += r[6]; t.cr += r[7]; t.cost += r[8]; t.req += r[9]; }
+  const t = { in: 0, out: 0, cw: 0, cr: 0, cost: 0, req: 0, tok: 0, fee: 0, feeo: 0 };
+  for (const r of rows) { t.in += r[4]; t.out += r[5]; t.cw += r[6]; t.cr += r[7]; t.cost += r[8]; t.req += r[9]; t.fee += r[11] || 0; t.feeo += r[12] || 0; }
   t.tok = t.in + t.out + t.cw + t.cr; return t;
 }
+// Subscription fees, split by build_data over the usage they paid for.
+const fmtFee = v => v > 0 && v < .005 ? "<$0.01" : v ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "$0";
+const feePayers = () => [...new Set((D.fees || []).filter(f => f.paid_by !== "you").map(f => f.paid_by))].join(", ") || "others";
+const feeCell = o => (o.fee || !o.feeo ? fmtFee(o.fee) : "") + (o.feeo ? `<span class="faint" title="Paid by ${esc(feePayers())}">${o.fee ? " " : ""}+${fmtFee(o.feeo)}</span>` : "");
+const FEE_TIP = "Your subscription fees, split by each billing cycle's API-equivalent usage. + is paid by someone else.";
 function sessionsIn() {
   const [a, b] = bounds();
   return D.sessions.filter(s => s.date >= a && s.date <= b && (!S.provider || s.provider === S.provider)
@@ -769,6 +775,7 @@ function renderDayBox(t) {
   $("#daybox").innerHTML = `<div class="h">${I.cal.replace('class="i"', 'class="i" style="width:14px;height:14px"')}${S.day ? "Selected day" : "Window"}</div>
     <div style="font-weight:600;margin-bottom:4px">${title}</div>
     <div class="kv"><span class="muted">API-equivalent</span><span>${fmtUSD(t.cost)}</span></div>
+    <div class="kv"><span class="muted">Sub cost</span><span>${feeCell(t)}</span></div>
     <div class="kv"><span class="muted">Tokens</span><span>${fmtTok(t.tok)}</span></div>
     <div class="kv"><span class="muted">Requests</span><span>${fmtInt(t.req)}</span></div>
     ${days > 1 ? `<div class="kv"><span class="muted">Per day</span><span>${fmtUSD(t.cost / days)}</span></div>` : ""}
@@ -808,6 +815,7 @@ function propsBlock(t) {
     <div class="prow"><div class="k">${I.cal}window</div><div class="val mono" style="font-size:12.5px">${a} → ${b}<span class="faint">&nbsp;(${diffD(a, b) + 1} day${a === b ? "" : "s"})</span></div></div>
     <div class="prow"><div class="k">${I.tag}filters</div><div class="val">${filterPills()}</div></div>
     <div class="prow"><div class="k">${I.hash}sessions</div><div class="val mono" style="font-size:12.5px">${fmtInt(sess.length)} <span class="faint">&nbsp;· ${fmtInt(t.req)} requests</span></div></div>
+    ${(D.fees || []).length ? `<div class="prow"><div class="k">${I.dollar}sub cost</div><div class="val"><span class="mono" style="font-size:12.5px">${fmtFee(t.fee)}</span><span class="muted" style="font-size:13px">&nbsp;of your subscription fees${t.feeo ? ` · ${fmtFee(t.feeo)} paid by ${esc(feePayers())}` : ""}</span></div></div>` : ""}
     <div class="prow"><div class="k">${I.info}pricing</div><div class="val"><span class="muted" style="font-size:13px">API-equivalent list prices — not your bill${plans ? ` · plan: ${esc(plans)}` : ""}${unpNote}</span></div></div>
   </div>`;
 }
@@ -935,19 +943,19 @@ function viewOverview() {
   $("#metricSeg").querySelectorAll("button").forEach(b2 => b2.onclick = () => setState({ metric: b2.dataset.m }));
 
   // donut by model
-  const bym = {}; for (const r of rows) bym[r[2]] = (bym[r[2]] || 0) + r[8];
+  const bym = {}, bymFee = {}; for (const r of rows) { bym[r[2]] = (bym[r[2]] || 0) + r[8]; const o = (bymFee[r[2]] ||= { fee: 0, feeo: 0 }); o.fee += r[11] || 0; o.feeo += r[12] || 0; }
   let items = Object.entries(bym).sort((x, y) => y[1] - x[1]).map(([m, v]) => ({ k: m, v, hue: FAM[MODEL[m].family].hue }));
   if (items.length > 7) { const rest = items.slice(6).reduce((s, x) => s + x.v, 0); items = items.slice(0, 6).concat([{ k: `${items.length - 6} others`, v: rest, hue: "grey", other: true }]); }
-  $("#donutWrap").innerHTML = donut(items, t.cost, fmtUSD(t.cost, true), "API-eq") + `<div class="dlist">${items.map((it, i) => `<div class="r" data-i="${i}" ${it.other ? "" : `data-fam="${MODEL[it.k].family}"`}><span class="dot" style="background:${hsl(it.hue, "x")}"></span><span class="nm mono" style="font-size:12.5px">${esc(it.k)}</span><span class="v">${fmtUSD(it.v, true)}</span><span class="p">${fmtPct(pct(it.v, t.cost))}</span></div>`).join("")}</div>`;
+  $("#donutWrap").innerHTML = donut(items, t.cost, fmtUSD(t.cost, true), "API-eq") + `<div class="dlist">${items.map((it, i) => `<div class="r" data-i="${i}" ${it.other ? "" : `data-fam="${MODEL[it.k].family}"`}><span class="dot" style="background:${hsl(it.hue, "x")}"></span><span class="nm mono" style="font-size:12.5px">${esc(it.k)}</span><span class="v">${fmtUSD(it.v, true)}${it.other ? "" : `<div class="faint" title="${FEE_TIP}">${feeCell(bymFee[it.k])}</div>`}</span><span class="p">${fmtPct(pct(it.v, t.cost))}</span></div>`).join("")}</div>`;
   $("#donutWrap").querySelectorAll(".dlist .r[data-fam]").forEach(r => r.onclick = () => setState({ family: S.family === r.dataset.fam ? null : r.dataset.fam }));
   $("#donutWrap").querySelectorAll("path[data-i]").forEach(p => { const it = items[+p.dataset.i];
-    p.onmouseenter = p.onmousemove = e => showTip(e, `<div class="tt mono" style="font-size:12px">${esc(it.k)}</div><div class="mono">${fmtUSD(it.v)} · ${fmtPct(pct(it.v, t.cost), 1)}</div>`); p.onmouseleave = hideTip; });
+    p.onmouseenter = p.onmousemove = e => showTip(e, `<div class="tt mono" style="font-size:12px">${esc(it.k)}</div><div class="mono">${fmtUSD(it.v)} · ${fmtPct(pct(it.v, t.cost), 1)}</div>${it.other ? "" : `<div class="tr2"><span></span><span>Sub cost</span><span class="v">${feeCell(bymFee[it.k])}</span></div>`}`); p.onmouseleave = hideTip; });
 
   // top projects
-  const byp = {}; for (const r of rowsIn(a, b, { ignoreProject: true })) { const o = (byp[r[3]] ||= { c: 0, f: {} }); o.c += r[8]; const f = MODEL[r[2]].family; o.f[f] = (o.f[f] || 0) + r[8]; }
+  const byp = {}; for (const r of rowsIn(a, b, { ignoreProject: true })) { const o = (byp[r[3]] ||= { c: 0, fee: 0, feeo: 0, f: {} }); o.c += r[8]; o.fee += r[11] || 0; o.feeo += r[12] || 0; const f = MODEL[r[2]].family; o.f[f] = (o.f[f] || 0) + r[8]; }
   const tp = Object.entries(byp).sort((x, y) => y[1].c - x[1].c).slice(0, 8), mxp = tp[0]?.[1].c || 1;
   $("#topProj").innerHTML = tp.map(([i, o]) => { const f = Object.entries(o.f).sort((x, y) => y[1] - x[1])[0][0];
-    return `<div class="bar" data-p="${i}" data-h="${FAM[f].hue}" style="${S.project === +i ? "background:var(--hover)" : ""}"><div class="track"><div class="fill" style="width:${(o.c / mxp * 100).toFixed(1)}%"></div><div class="nm">${esc(D.projects[i])}</div></div><div class="v">${fmtUSD(o.c, true)}</div></div>`; }).join("") || `<div class="faint">No projects in range</div>`;
+    return `<div class="bar" data-p="${i}" data-h="${FAM[f].hue}" style="${S.project === +i ? "background:var(--hover)" : ""}"><div class="track"><div class="fill" style="width:${(o.c / mxp * 100).toFixed(1)}%"></div><div class="nm">${esc(D.projects[i])}</div></div><div class="v">${fmtUSD(o.c, true)}<div class="faint" title="${FEE_TIP}">${feeCell(o)}</div></div></div>`; }).join("") || `<div class="faint">No projects in range</div>`;
   $("#topProj").querySelectorAll(".bar").forEach(b2 => b2.onclick = () => setState({ project: S.project === +b2.dataset.p ? null : +b2.dataset.p }));
   $("#note").querySelector("[data-goto2]").onclick = () => setState({ tab: "projects" });
   return t;
@@ -1133,21 +1141,21 @@ function composition(t) {
 function viewModels() {
   const [a, b] = bounds(), rows = rowsIn(a, b), t = sumRows(rows);
   const by = {};
-  for (const r of rows) { const o = (by[r[1] + "|" + r[2]] ||= { model: r[2], fam: MODEL[r[2]].family, prov: r[1], in: 0, out: 0, cw: 0, cr: 0, cost: 0, req: 0, days: new Set() });
-    o.in += r[4]; o.out += r[5]; o.cw += r[6]; o.cr += r[7]; o.cost += r[8]; o.req += r[9]; o.days.add(r[0]); }
+  for (const r of rows) { const o = (by[r[1] + "|" + r[2]] ||= { model: r[2], fam: MODEL[r[2]].family, prov: r[1], in: 0, out: 0, cw: 0, cr: 0, cost: 0, fee: 0, feeo: 0, req: 0, days: new Set() });
+    o.in += r[4]; o.out += r[5]; o.cw += r[6]; o.cr += r[7]; o.cost += r[8]; o.fee += r[11] || 0; o.feeo += r[12] || 0; o.req += r[9]; o.days.add(r[0]); }
   const list = Object.values(by).map(o => ({ ...o, tok: o.in + o.out + o.cw + o.cr, ndays: o.days.size }));
   list.forEach(o => o.eff = o.tok ? o.cost / o.tok * 1e6 : 0);
   const { k, d } = S.msort; list.sort((x, y) => (typeof x[k] === "string" ? x[k].localeCompare(y[k]) : x[k] - y[k]) * d);
   const mxc = Math.max(...list.map(o => o.cost), 1);
-  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}">${label}${S.msort.k === key ? `<span class="arr">${S.msort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
+  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}"${key === "fee" ? ` title="${FEE_TIP}"` : ""}>${label}${S.msort.k === key ? `<span class="arr">${S.msort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
   $("#note").innerHTML = `<h1>Models</h1>
     <p class="lede"><b>${list.length}</b> models in this window. Effective price = API-equivalent spend ÷ all tokens (cache reads included), so heavy-cache agents look cheap per token.</p>
     ${propsBlock(t)}
     <h2 data-ol="Share over time">Share over time <span class="aside faint">weekly, % of spend</span></h2>
     <div class="card"><div class="chart" id="share"></div><div class="legend" id="shareLegend"></div></div>
     <h2 data-ol="Model table">Model table</h2>
-    <div class="tblwrap"><table><thead><tr>${th("model", "Model")}${th("prov", "Provider")}${th("req", "Requests", 1)}${th("in", "Input", 1)}${th("out", "Output", 1)}${th("cr", "Cache read", 1)}${th("eff", "$ / M tok", 1)}${th("ndays", "Days", 1)}${th("cost", "API-eq", 1)}</tr></thead><tbody>
-    ${list.map(o => `<tr data-f="${o.fam}"><td>${mk(o.model, FAM[o.fam].hue, "sm")}</td><td class="muted">${esc(PROV[o.prov]?.label || o.prov)}</td><td class="r num">${fmtInt(o.req)}</td><td class="r num">${fmtTok(o.in)}</td><td class="r num">${fmtTok(o.out)}</td><td class="r num">${fmtTok(o.cr)}</td><td class="r num">${o.eff ? "$" + o.eff.toFixed(2) : "—"}</td><td class="r num">${o.ndays}</td><td class="r num cellbar">${fmtUSD(o.cost)}<i style="width:${(o.cost / mxc * 60).toFixed(0)}px"></i></td></tr>`).join("") || `<tr><td colspan="9" class="faint">No usage</td></tr>`}
+    <div class="tblwrap"><table><thead><tr>${th("model", "Model")}${th("fee", "Sub cost", 1)}${th("cost", "API-eq", 1)}${th("prov", "Provider")}${th("req", "Requests", 1)}${th("in", "Input", 1)}${th("out", "Output", 1)}${th("cr", "Cache read", 1)}${th("eff", "$ / M tok", 1)}${th("ndays", "Days", 1)}</tr></thead><tbody>
+    ${list.map(o => `<tr data-f="${o.fam}"><td>${mk(o.model, FAM[o.fam].hue, "sm")}</td><td class="r num">${feeCell(o)}</td><td class="r num cellbar">${fmtUSD(o.cost)}<i style="width:${(o.cost / mxc * 60).toFixed(0)}px"></i></td><td class="muted">${esc(PROV[o.prov]?.label || o.prov)}</td><td class="r num">${fmtInt(o.req)}</td><td class="r num">${fmtTok(o.in)}</td><td class="r num">${fmtTok(o.out)}</td><td class="r num">${fmtTok(o.cr)}</td><td class="r num">${o.eff ? "$" + o.eff.toFixed(2) : "—"}</td><td class="r num">${o.ndays}</td></tr>`).join("") || `<tr><td colspan="10" class="faint">No usage</td></tr>`}
     </tbody></table></div>`;
   $("#note").querySelectorAll("th[data-k]").forEach(h => h.onclick = () => { const k2 = h.dataset.k; S.msort = { k: k2, d: S.msort.k === k2 ? -S.msort.d : -1 }; render(); });
   $("#note").querySelectorAll("tbody tr[data-f]").forEach(tr => tr.onclick = () => setState({ family: S.family === tr.dataset.f ? null : tr.dataset.f }));
@@ -1187,8 +1195,8 @@ function viewProjects() {
   const [a, b] = bounds(), rows = rowsIn(a, b, { ignoreProject: true }), t = sumRows(rowsIn(a, b));
   const sess = D.sessions.filter(s => s.date >= a && s.date <= b && (!S.provider || s.provider === S.provider) && (!S.family || S.family in s.fams));
   const by = {};
-  for (const r of rows) { const o = (by[r[3]] ||= { i: +r[3], name: D.projects[r[3]], cost: 0, tok: 0, out: 0, days: new Set(), last: "", f: {}, provs: new Set(), sessions: 0, wt: 0 });
-    o.cost += r[8]; o.tok += r[4] + r[5] + r[6] + r[7]; o.out += r[5]; o.days.add(r[0]); if (r[0] > o.last) o.last = r[0]; o.provs.add(r[1]);
+  for (const r of rows) { const o = (by[r[3]] ||= { i: +r[3], name: D.projects[r[3]], cost: 0, fee: 0, feeo: 0, tok: 0, out: 0, days: new Set(), last: "", f: {}, provs: new Set(), sessions: 0, wt: 0 });
+    o.cost += r[8]; o.fee += r[11] || 0; o.feeo += r[12] || 0; o.tok += r[4] + r[5] + r[6] + r[7]; o.out += r[5]; o.days.add(r[0]); if (r[0] > o.last) o.last = r[0]; o.provs.add(r[1]);
     const f = MODEL[r[2]].family; o.f[f] = (o.f[f] || 0) + r[8]; }
   for (const s of sess) for (const pi of s.projects) { const o = by[pi]; if (o) { o.sessions++; if (s.worktree) o.wt++; } }
   const q = S.pq.toLowerCase();
@@ -1196,13 +1204,13 @@ function viewProjects() {
   const { k, d } = S.sort; list.sort((x, y) => (typeof x[k] === "string" ? x[k].localeCompare(y[k]) : x[k] - y[k]) * d);
   const mx = Math.max(...list.map(o => o.cost), 1), total = list.reduce((s, o) => s + o.cost, 0);
   const top3 = [...list].sort((x, y) => y.cost - x.cost).slice(0, 3).reduce((s, o) => s + o.cost, 0);
-  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}">${label}${S.sort.k === key ? `<span class="arr">${S.sort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
+  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}"${key === "fee" ? ` title="${FEE_TIP}"` : ""}>${label}${S.sort.k === key ? `<span class="arr">${S.sort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
   $("#note").innerHTML = `<h1>Projects</h1>
     <p class="lede"><b>${list.length}</b> projects touched. The top three account for <b>${fmtPct(pct(top3, total))}</b> of spend. Worktrees are folded into their parent repo; projects from other machines carry a tag such as <mark data-h="grey">· remote</mark>.</p>
     ${propsBlock(t)}
     <div class="tblbar"><label class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="projQ" placeholder="Search projects…" value="${esc(S.pq)}" aria-label="Search projects"></label><span class="faint" style="font-size:13px">Click a row to focus the whole ledger on it.</span></div>
-    <div class="tblwrap"><table><thead><tr>${th("name", "Project")}${th("fam", "Main family")}${th("sessions", "Sessions", 1)}${th("wt", "Worktrees", 1)}${th("ndays", "Active days", 1)}${th("last", "Last active", 1)}${th("tok", "Tokens", 1)}${th("cost", "API-eq", 1)}</tr></thead><tbody>
-    ${list.map(o => `<tr data-p="${o.i}" style="${S.project === o.i ? "box-shadow:inset 3px 0 0 var(--accent-x)" : ""}"><td class="trunc" title="${esc(o.name)}"><span class="pn">${[...o.provs].map(p => `<span class="dot" title="${PROV[p]?.label}" style="background:${hsl(PROV[p]?.hue || "grey", "x")}"></span>`).join("")}<span class="t">${esc(o.name)}</span></span></td><td>${mk(FAM[o.fam].label, FAM[o.fam].hue, "sm")}</td><td class="r num">${o.sessions}</td><td class="r num">${o.wt || "—"}</td><td class="r num">${o.ndays}</td><td class="r num muted">${niceD(o.last)}</td><td class="r num">${fmtTok(o.tok)}</td><td class="r num cellbar">${fmtUSD(o.cost)}<i style="width:${(o.cost / mx * 60).toFixed(0)}px"></i></td></tr>`).join("") || `<tr><td colspan="8" class="faint">No projects</td></tr>`}
+    <div class="tblwrap"><table><thead><tr>${th("name", "Project")}${th("fee", "Sub cost", 1)}${th("cost", "API-eq", 1)}${th("fam", "Main family")}${th("sessions", "Sessions", 1)}${th("wt", "Worktrees", 1)}${th("ndays", "Active days", 1)}${th("last", "Last active", 1)}${th("tok", "Tokens", 1)}</tr></thead><tbody>
+    ${list.map(o => `<tr data-p="${o.i}" style="${S.project === o.i ? "box-shadow:inset 3px 0 0 var(--accent-x)" : ""}"><td class="trunc" title="${esc(o.name)}"><span class="pn">${[...o.provs].map(p => `<span class="dot" title="${PROV[p]?.label}" style="background:${hsl(PROV[p]?.hue || "grey", "x")}"></span>`).join("")}<span class="t">${esc(o.name)}</span></span></td><td class="r num">${feeCell(o)}</td><td class="r num cellbar">${fmtUSD(o.cost)}<i style="width:${(o.cost / mx * 60).toFixed(0)}px"></i></td><td>${mk(FAM[o.fam].label, FAM[o.fam].hue, "sm")}</td><td class="r num">${o.sessions}</td><td class="r num">${o.wt || "—"}</td><td class="r num">${o.ndays}</td><td class="r num muted">${niceD(o.last)}</td><td class="r num">${fmtTok(o.tok)}</td></tr>`).join("") || `<tr><td colspan="9" class="faint">No projects</td></tr>`}
     </tbody></table></div>`;
   wireTableSort("sort");
   $("#projQ").oninput = e => { S.pq = e.target.value; const pos = e.target.selectionStart; render(); const n = $("#projQ"); n.focus(); n.setSelectionRange(pos, pos); };
@@ -1216,11 +1224,11 @@ function wireTableSort(key) {
 function viewSessions() {
   const [a, b] = bounds(), t = sumRows(rowsIn(a, b));
   const q = S.sq.toLowerCase();
-  const all = sessionsIn().map(s => ({ ...s, pname: D.projects[s.project], tok: s.in + s.out + s.cw + s.cr, dur: s.start && s.end ? (new Date(s.end) - new Date(s.start)) / 6e4 : 0 }));
+  const all = sessionsIn().map(s => ({ ...s, pname: D.projects[s.project], tok: s.in + s.out + s.cw + s.cr, fee: s.fee || 0, feeo: s.fee_other || 0, dur: s.start && s.end ? (new Date(s.end) - new Date(s.start)) / 6e4 : 0 }));
   let list = all.filter(s => (!q || (s.pname + " " + s.model + " " + s.task).toLowerCase().includes(q)) && (!S.task || s.task === S.task));
   const { k, d } = S.ssort; list.sort((x, y) => (typeof x[k] === "string" ? (x[k] || "").localeCompare(y[k] || "") : x[k] - y[k]) * d);
   const mx = Math.max(...list.map(s => s.cost), 1);
-  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}">${label}${S.ssort.k === key ? `<span class="arr">${S.ssort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
+  const th = (key, label, r) => `<th class="${r ? "r" : ""}" data-k="${key}"${key === "fee" ? ` title="${FEE_TIP}"` : ""}>${label}${S.ssort.k === key ? `<span class="arr">${S.ssort.d > 0 ? "↑" : "↓"}</span>` : ""}</th>`;
   const fdur = m => m < 1 ? "<1m" : m < 60 ? Math.round(m) + "m" : m < 1440 ? (m / 60).toFixed(1) + "h" : (m / 1440).toFixed(1) + "d";
   const fstart = s => s ? `${niceD(s.slice(0, 10))} <span class="faint">${s.slice(11, 16)}</span>` : "—";
   const tasks = {}; all.forEach(s => tasks[s.task] = (tasks[s.task] || 0) + s.cost);
@@ -1233,8 +1241,8 @@ function viewSessions() {
     <div class="legend" style="margin-top:0">${Object.entries(tasks).sort((x, y) => y[1] - x[1]).map(([k2, v]) => `<span class="mk ${S.task && S.task !== k2 ? "off" : ""}" data-h="${TASK_HUE[k2] || "grey"}" style="cursor:pointer" data-task="${esc(k2)}">${esc(k2.replace(/_/g, " "))} · ${fmtUSD(v, true)} <span style="opacity:.7">${fmtPct(pct(v, tsum))}</span></span>`).join("")}</div>
     <h2 data-ol="Session log">Session log</h2>
     <div class="tblbar"><label class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input id="sessQ" placeholder="Search project, model, task…" value="${esc(S.sq)}" aria-label="Search sessions"></label></div>
-    <div class="tblwrap"><table><thead><tr>${th("start", "Started")}${th("pname", "Project")}${th("model", "Main model")}${th("task", "Task")}${th("dur", "Span", 1)}${th("req", "Requests", 1)}${th("out", "Output", 1)}${th("tok", "Tokens", 1)}${th("cost", "API-eq", 1)}</tr></thead><tbody>
-    ${list.slice(0, S.sLimit).map(s => `<tr data-pi="${s.project}"><td class="num">${fstart(s.start)}</td><td class="trunc" title="${esc(s.pname)}${s.projects.length > 1 ? ` (+${s.projects.length - 1} more)` : ""}">${esc(s.pname)}${s.projects.length > 1 ? ` <span class="faint">+${s.projects.length - 1}</span>` : ""}${s.worktree ? ' <span class="faint" title="git worktree">⑂</span>' : ""}</td><td>${mk(s.model, FAM[s.family].hue, "sm")}${s.models > 1 ? ` <span class="faint" style="font-size:11px">+${s.models - 1}</span>` : ""}</td><td>${mk(s.task.replace(/_/g, " "), TASK_HUE[s.task] || "grey", "sm")}</td><td class="r num">${fdur(s.dur)}</td><td class="r num">${fmtInt(s.req)}</td><td class="r num">${fmtTok(s.out)}</td><td class="r num">${fmtTok(s.tok)}</td><td class="r num cellbar">${fmtUSD(s.cost)}<i style="width:${(s.cost / mx * 60).toFixed(0)}px"></i></td></tr>`).join("") || `<tr><td colspan="9" class="faint">No sessions</td></tr>`}
+    <div class="tblwrap"><table><thead><tr>${th("start", "Started")}${th("pname", "Project")}${th("fee", "Sub cost", 1)}${th("cost", "API-eq", 1)}${th("model", "Main model")}${th("task", "Task")}${th("dur", "Span", 1)}${th("req", "Requests", 1)}${th("out", "Output", 1)}${th("tok", "Tokens", 1)}</tr></thead><tbody>
+    ${list.slice(0, S.sLimit).map(s => `<tr data-pi="${s.project}"><td class="num">${fstart(s.start)}</td><td class="trunc" title="${esc(s.pname)}${s.projects.length > 1 ? ` (+${s.projects.length - 1} more)` : ""}">${esc(s.pname)}${s.projects.length > 1 ? ` <span class="faint">+${s.projects.length - 1}</span>` : ""}${s.worktree ? ' <span class="faint" title="git worktree">⑂</span>' : ""}</td><td class="r num">${feeCell(s)}</td><td class="r num cellbar">${fmtUSD(s.cost)}<i style="width:${(s.cost / mx * 60).toFixed(0)}px"></i></td><td>${mk(s.model, FAM[s.family].hue, "sm")}${s.models > 1 ? ` <span class="faint" style="font-size:11px">+${s.models - 1}</span>` : ""}</td><td>${mk(s.task.replace(/_/g, " "), TASK_HUE[s.task] || "grey", "sm")}</td><td class="r num">${fdur(s.dur)}</td><td class="r num">${fmtInt(s.req)}</td><td class="r num">${fmtTok(s.out)}</td><td class="r num">${fmtTok(s.tok)}</td></tr>`).join("") || `<tr><td colspan="10" class="faint">No sessions</td></tr>`}
     </tbody></table></div>
     ${list.length > S.sLimit ? `<button class="more" id="more">Show ${Math.min(100, list.length - S.sLimit)} more of ${list.length - S.sLimit} remaining</button>` : ""}`;
   wireTableSort("ssort");
