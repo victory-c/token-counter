@@ -102,7 +102,8 @@ subscription fees, split over the usage they paid for.
   pick another plan, or `covers: null` for a charge that is not a subscription.
 
 The Spend tab compares each charge only with the usage in the billing cycle it
-paid for, so a month never counts tools you have no charge for. Click a
+paid for, so a month never counts tools you have no charge for. Plans someone else pays
+are included, labelled with who pays, but stay out of what you paid. Click a
 subscription there, or on the Overview, for every past cycle: fee, tokens,
 API-equivalent value, multiple, and the models and projects behind them.
 
