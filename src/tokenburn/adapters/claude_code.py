@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,9 @@ COWORK_FALLBACK = f"~/Library/Application Support/Claude/{COWORK_DIR_NAME}"
 # Overrides the probed Cowork root; set it empty (or to off/0/false/no) to turn
 # the extra source off without disabling claude_code.
 COWORK_ENV = "TOKENBURN_CLAUDE_COWORK_DIR"
+# Beside the Cowork root, the desktop app keeps one small record per Claude Code
+# session at <account>/<org>/local_<id>.json. Only its session id is read.
+DESKTOP_SESSIONS_DIR = "claude-code-sessions"
 
 
 class ClaudeCodeAdapter(ProviderAdapter):
@@ -72,11 +76,16 @@ class ClaudeCodeAdapter(ProviderAdapter):
             return
         tz = self.app_config.timezone
         privacy = self.app_config.privacy
-        roots = _cowork_project_dirs(source.path) if source.kind == COWORK_KIND else [source.path]
+        is_cowork = source.kind == COWORK_KIND
+        roots = _cowork_project_dirs(source.path) if is_cowork else [source.path]
+        desktop = {} if is_cowork else _desktop_session_orgs()
         for root in roots:
+            accounts = _Accounts(root, desktop, _cowork_org(root, source.path) if is_cowork else None)
             for jsonl_path in sorted(root.glob("**/*.jsonl")):
                 project_path = self._project_from_filename(jsonl_path, root)
-                yield from self._parse_file(jsonl_path, project_path, range_, tz, privacy)
+                yield from self._parse_file(
+                    jsonl_path, project_path, range_, tz, privacy, accounts
+                )
 
     def _project_from_filename(self, jsonl_path: Path, root: Path) -> str:
         try:
@@ -93,6 +102,7 @@ class ClaudeCodeAdapter(ProviderAdapter):
         range_: DateRange,
         tz: str,
         privacy: Any,
+        accounts: _Accounts,
     ) -> Iterator[UsageEvent]:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -135,6 +145,7 @@ class ClaudeCodeAdapter(ProviderAdapter):
                     id=event_id("claude_code", msg_id),
                     provider=self.id,
                     tool="claude_code",
+                    account_id=accounts.lookup(path, rec.get("sessionId"), ts),
                     model=model,
                     session_id=rec.get("sessionId"),
                     conversation_id=rec.get("sessionId"),
@@ -153,6 +164,86 @@ class ClaudeCodeAdapter(ProviderAdapter):
                     source_parser="claude_native_jsonl",
                     confidence=Confidence.EXACT_FROM_LOCAL_LOG,
                 )
+
+
+class _Accounts:
+    """Which organization a request ran under, or None when no log says.
+
+    Claude Code writes a `session-owner` line when a session starts under a login
+    and again when another login resumes it, so each one applies from there on.
+    Requests before the first such line fall back to the desktop app's record.
+    """
+
+    def __init__(self, root: Path, desktop: dict[str, str], fixed: str | None = None) -> None:
+        self.root = root
+        self.desktop = desktop
+        self.fixed = fixed
+        self._owners: dict[Path, list[tuple[datetime | None, str]]] = {}
+
+    def lookup(self, path: Path, session_id: str | None, ts: datetime) -> str | None:
+        if self.fixed or not session_id:
+            return self.fixed
+        # Subagent transcripts sit below the session's own file, which has the owner.
+        main = self.root / path.relative_to(self.root).parts[0] / f"{session_id}.jsonl"
+        if main not in self._owners:
+            self._owners[main] = _session_owners(main)
+        org = self.desktop.get(session_id)
+        for since, owner in self._owners[main]:
+            if since is None or since < ts:
+                org = owner
+        return org
+
+
+def _session_owners(path: Path) -> list[tuple[datetime | None, str]]:
+    """(time of the last record before it, organization) per session-owner line."""
+    owners: list[tuple[datetime | None, str]] = []
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return owners
+    for i, line in enumerate(lines):
+        if b'"session-owner"' not in line:
+            continue
+        rec = _loads(line)
+        if rec.get("type") != "session-owner" or not rec.get("organizationUuid"):
+            continue
+        # The line has no timestamp of its own.
+        since = next(
+            (parse_iso(ts) for prev in reversed(lines[:i]) if (ts := _loads(prev).get("timestamp"))),
+            None,
+        )
+        owners.append((since, rec["organizationUuid"]))
+    return owners
+
+
+def _loads(line: bytes) -> dict:
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _desktop_session_orgs() -> dict[str, str]:
+    """Claude Code session id -> organization, from the desktop app's records."""
+    cowork = _cowork_root()
+    if cowork is None:
+        return {}
+    orgs = {}
+    for record in (cowork.parent / DESKTOP_SESSIONS_DIR).glob("*/*/local_*.json"):
+        try:
+            session_id = _loads(record.read_bytes()).get("cliSessionId")
+        except OSError:
+            continue
+        if session_id:
+            orgs[session_id] = record.parent.name
+    return orgs
+
+
+def _cowork_org(projects_dir: Path, root: Path) -> str | None:
+    """The <org> of <root>/<account>/<org>/local_<id>/.claude/projects."""
+    parts = projects_dir.relative_to(root).parts
+    return parts[1] if len(parts) == 5 else None
 
 
 def _cowork_root() -> Path | None:

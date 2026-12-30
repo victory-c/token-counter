@@ -33,6 +33,9 @@ HOME = str(Path.home())
 #            daily rows that match all of its filters:
 #              providers  ledger providers it covers
 #              models     regex the model id must match (e.g. only Claude models)
+#              accounts   account ids (Claude: organization ids) it covers. Decides
+#                         alone for usage whose account is known; the project
+#                         filters below then only sort usage with no known account.
 #              projects / exclude_projects  regex on the dashboard project name
 #            plus usd_per_month, renew_day (1 = calendar month), paid_by
 #            ("you" counts toward your own spend) and optional note.
@@ -75,6 +78,18 @@ def load_subscriptions(path: Path) -> dict:
                   for d in credits.get("daily") or []],
     }
     return out
+
+
+def index_accounts(plans: list[dict]) -> dict[str, int]:
+    """Number the accounts plans name, and swap the ids for those numbers.
+
+    The page only has to tell accounts apart, so it does not get the ids.
+    """
+    idx: dict[str, int] = {}
+    for p in plans:
+        if p.get("accounts"):
+            p["accounts"] = [idx.setdefault(str(a), len(idx)) for a in p["accounts"]]
+    return idx
 
 
 def family_of(model: str | None) -> str:
@@ -148,6 +163,7 @@ def main() -> None:
     subs = load_subscriptions(args.subs)
     CONTAINER_DIRS.update(map(str, subs.pop("container_dirs")))
     REMOTE_HOMES.update(subs.pop("remote_homes"))
+    acct_idx = index_accounts(subs["plans"])
     con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
 
@@ -168,7 +184,10 @@ def main() -> None:
     proj_cache: dict[str | None, tuple[str, str, bool]] = {}
     fixed_inclusive = 0
 
-    q = """SELECT provider, model, session_id, project_path, timestamp_start, timestamp_end,
+    # A ledger last written by an older version has no account_id column yet.
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(usage_events)")}
+    acct_col = "account_id" if "account_id" in cols else "NULL AS account_id"
+    q = f"""SELECT provider, {acct_col}, model, session_id, project_path, timestamp_start, timestamp_end,
                   local_date, input_tokens, output_tokens, cache_creation_tokens,
                   cache_read_tokens, reasoning_tokens, total_tokens, request_count,
                   estimated_cost_usd
@@ -243,7 +262,9 @@ def main() -> None:
                 s["end"] = iso_local
 
         # Each event keeps its own project, so per-project totals are exact.
-        d = daily[(date, prov, model, pi)]
+        # Account: -1 when unknown, -2 when known but on none of the plans.
+        acct = acct_idx.get(r["account_id"], -2) if r["account_id"] else -1
+        d = daily[(date, prov, model, pi, acct)]
         for k, v in enumerate((i, o, cw, cr, cost, req)):
             d[k] += v
         if hour_key:
@@ -276,8 +297,8 @@ def main() -> None:
         **subs,
         "models": sorted(models.values(), key=lambda m: m["model"]),
         "projects": list(proj_idx),
-        # [date, provider, model, project_idx, in, out, cw, cr, cost, req]
-        "daily": [[*k, *v[:4], round(v[4], 4), v[5]] for k, v in sorted(daily.items())],
+        # [date, provider, model, project_idx, in, out, cw, cr, cost, req, account]
+        "daily": [[*k[:4], *v[:4], round(v[4], 4), v[5], k[4]] for k, v in sorted(daily.items())],
         # [date, hour, provider, project_idx, family, tokens, cost, req]
         "hourly": [[*k, v[0], round(v[1], 4), v[2]] for k, v in sorted(hourly.items())],
         "sessions": sess_out,

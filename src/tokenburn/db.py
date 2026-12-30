@@ -16,6 +16,7 @@ SCHEMA = {
             provider TEXT NOT NULL,
             tool TEXT NOT NULL,
             account_plan TEXT,
+            account_id TEXT,
             model TEXT,
             model_alias TEXT,
             session_id TEXT,
@@ -247,9 +248,35 @@ def open_db(path: Path) -> sqlite_utils.Database:
     return db
 
 
+def _keep_known_accounts(db: sqlite_utils.Database, rows: list[dict]) -> None:
+    """Fill in accounts an earlier scan recorded for the same events.
+
+    The files that name the account can be deleted before the transcript is, so
+    a rescan that no longer finds it must not blank the stored value.
+    """
+    known: dict[str, str] = {}
+    missing = list({r["id"] for r in rows if not r["account_id"]})
+    for i in range(0, len(missing), 500):
+        chunk = missing[i : i + 500]
+        marks = ",".join("?" * len(chunk))
+        known.update(
+            db.execute(
+                "SELECT id, account_id FROM usage_events "
+                f"WHERE account_id IS NOT NULL AND id IN ({marks})",
+                chunk,
+            ).fetchall()
+        )
+    for r in rows:
+        if r["account_id"]:
+            known[r["id"]] = r["account_id"]
+        else:
+            r["account_id"] = known.get(r["id"])
+
+
 def upsert_event(db: sqlite_utils.Database, event: UsageEvent) -> None:
     row = event.to_row()
     row["raw_available"] = int(row["raw_available"])
+    _keep_known_accounts(db, [row])
     db["usage_events"].insert(row, pk="id", replace=True)
 
 
@@ -263,5 +290,6 @@ def upsert_events(db: sqlite_utils.Database, events: list[UsageEvent]) -> int:
         row = e.to_row()
         row["raw_available"] = int(row["raw_available"])
         rows.append(row)
+    _keep_known_accounts(db, rows)
     db["usage_events"].insert_all(rows, pk="id", replace=True, batch_size=500)
     return len(rows)
