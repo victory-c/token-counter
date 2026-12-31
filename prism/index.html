@@ -619,7 +619,7 @@ let D = null, MODEL = {}, ANCHOR = null, FIRST = null, PARTIAL = false;
 const S = {
   tab: "overview", range: store.get("range", "30d"), provider: null, project: null, family: null, day: null,
   metric: "cost", hidden: new Set(), sort: { k: "cost", d: -1 }, ssort: { k: "start", d: -1 }, msort: { k: "cost", d: -1 },
-  sq: "", pq: "", task: null, tq: "", treeSort: "spend", open: new Set(["claude_code", "codex"]), calMonth: null, sLimit: 60, plan: null, cycle: null,
+  sq: "", pq: "", task: null, tq: "", treeSort: "spend", open: new Set(["claude_code", "codex"]), calMonth: null, sLimit: 60, plan: null, cycle: null, planAll: new Set(),
 };
 const RANGES = [["1d", 1], ["7d", 7], ["30d", 30], ["90d", 90], ["1y", 365], ["all", 0]];
 const TABS = [
@@ -1136,14 +1136,18 @@ function viewPlan(p) {
   const hit = t => t.tok ? fmtPct(pct(t.cr, t.in + t.cw + t.cr), 1) : "—", perM = (usd, t) => usd && t.tok ? fmtFee(usd / t.tok * 1e6) : "—";
   const payer = payerNote(p), feeTxt = f => f.usd ? `$${f.usd.toFixed(2)}${f.est && p.paid_by === "you" ? ' <span class="faint" title="No receipt yet: the plan price">est.</span>' : ""}` : payer && p.paid_by !== "not billed" ? "—" : freeTxt(f);
   const tag = o => o.live ? ' <span class="faint">so far</span>' : "";
-  const group = key => { const g = {}; for (const r of cur.rows) { const o = (g[r[key]] ||= { k: r[key], rows: [], d: new Set() }); o.rows.push(r); o.d.add(r[0]); }
-    return Object.values(g).map(o => ({ ...o, t: sumRows(o.rows) })).sort((x, y) => y.t.cost - x.t.cost || y.t.tok - x.t.tok); };
+  const group = (rows, key) => { const g = {}; for (const r of rows) { const o = (g[r[key]] ||= { k: r[key], rows: [], d: new Set(), m: {} }); o.rows.push(r); o.d.add(r[0]); o.m[r[2]] = (o.m[r[2]] || 0) + (r[8] || (r[4] + r[5] + r[6] + r[7]) * 1e-9); }
+    return Object.values(g).map(o => ({ ...o, t: sumRows(o.rows), last: [...o.d].sort().pop(), top: Object.entries(o.m).sort((x, y) => y[1] - x[1])[0][0] })).sort((x, y) => y.t.cost - x.t.cost || y.t.tok - x.t.tok); };
   const mine = p.paid_by === "you", feeShare = t => fmtFee(mine ? t.fee : t.feeo);
-  const breakdown = (title, key, name) => { const g = group(key), lim = 12;
-    return `<h2 data-ol="${title}">${title}${g.length > lim ? ` <span class="aside faint">top ${lim} of ${g.length}</span>` : ""}</h2>
-    <div class="tblwrap"><table><thead><tr><th>${title.slice(0, -1)}</th><th class="r" title="Share of the fee, for the days passed so far">Fee share</th><th class="r">API-eq</th><th class="r">Share</th><th class="r">Tokens</th><th class="r">Output</th><th class="r">Cache hit</th><th class="r">Requests</th><th class="r">Days</th></tr></thead><tbody>
-    ${g.slice(0, lim).map(o => `<tr><td class="trunc">${name(o.k)}</td><td class="r num">${feeShare(o.t)}</td><td class="r num">${fmtUSD(o.t.cost)}</td><td class="r num">${fmtPct(cur.t.cost ? pct(o.t.cost, cur.t.cost) : pct(o.t.tok, cur.t.tok), 1)}</td><td class="r num">${fmtTok(o.t.tok)}</td><td class="r num">${fmtTok(o.t.out)}</td><td class="r num">${hit(o.t)}</td><td class="r num">${fmtInt(o.t.req)}</td><td class="r num">${o.d.size}</td></tr>`).join("") || `<tr><td colspan="9" class="faint">No usage in this cycle</td></tr>`}
-    </tbody></table></div>`; };
+  const modelTag = k => mk(k, FAM[MODEL[k].family].hue, "sm");
+  // One table for a set of rows: what each project (key 3) or model (key 2) used of this plan.
+  const breakdown = (id, title, rows, key, aside) => { const g = group(rows, key), all = sumRows(rows), proj = key === 3, lim = 12, open = S.planAll.has(id);
+    const cells = t => `<td class="r num">${feeShare(t)}</td><td class="r num">${t.cost ? fmtUSD(t.cost) : "—"}</td><td class="r num">${fmtTok(t.tok)}</td><td class="r num">${fmtPct(all.cost ? pct(t.cost, all.cost) : pct(t.tok, all.tok), 1)}</td><td class="r num">${fmtTok(t.out)}</td><td class="r num">${hit(t)}</td><td class="r num">${fmtInt(t.req)}</td>`;
+    return `<h2 data-ol="${title}">${title} <span class="aside faint">${aside}</span></h2>
+    <div class="tblwrap"><table><thead><tr><th>${proj ? "Project" : "Model"}</th><th class="r" title="This plan's fees, split by API-equivalent usage in each cycle. A running cycle counts only the days so far.">Sub cost</th><th class="r">API-eq</th><th class="r">Tokens</th><th class="r">Share</th><th class="r">Output</th><th class="r">Cache hit</th><th class="r">Requests</th><th class="r">Days</th><th class="r">Last used</th>${proj ? "<th>Main model</th>" : ""}</tr></thead><tbody>
+    ${(open ? g : g.slice(0, lim)).map(o => `<tr ${proj ? `data-planproj="${o.k}" style="cursor:pointer"` : ""}><td class="trunc" title="${esc(proj ? D.projects[o.k] : o.k)}">${proj ? esc(D.projects[o.k]) : modelTag(o.k)}</td>${cells(o.t)}<td class="r num">${o.d.size}</td><td class="r num muted">${niceD(o.last)}</td>${proj ? `<td>${modelTag(o.top)}</td>` : ""}</tr>`).join("") || `<tr><td colspan="11" class="faint">No usage</td></tr>`}
+    ${g.length > 1 ? `<tr style="font-weight:600"><td>Total · ${g.length}</td>${cells(all)}<td class="r num">${new Set(rows.map(r => r[0])).size}</td><td></td>${proj ? "<td></td>" : ""}</tr>` : ""}
+    </tbody></table></div>${g.length > lim ? `<button class="more" data-planall="${id}">${open ? "Show fewer" : `Show all ${g.length}`}</button>` : ""}`; };
   const seg = `<span class="seg" data-metric>${[["cost", "$"], ["tok", "tokens"], ["out", "output"]].map(([k, l]) => `<button class="${S.metric === k ? "on" : ""}" data-m="${k}">${l}</button>`).join("")}</span>`;
   $("#note").innerHTML = `<button class="back" id="planBack">← Spend</button><h1 data-ol="${esc(p.name)}">${esc(p.name)}</h1>
     <p class="lede">Over <b>${list.length}</b> billing cycle${list.length > 1 ? "s" : ""}, <b>${fmtUSD(fees)}</b> in fees${payer ? ` (${esc(payer)})` : ""} got <b>${fmtTok(sum.tok)}</b> tokens${sum.cost ? `, worth <b>${fmtUSD(sum.cost)}</b> at API prices${part ? `, not counting the ${fmtPct(part)} of tokens on models with no public price` : ""}` : ". These models have no public API price"}.${best && list.length > 1 ? ` Best paid cycle: <mark data-h="${T.accent}">${niceD(best.f.start)} → ${niceD(best.f.end)}</mark> at <b>${multOf(best.t.cost, best.f.usd)}</b>.` : ""} This page ignores the date range and filters.</p>
@@ -1153,6 +1157,8 @@ function viewPlan(p) {
       <div class="callout" data-h="blue"><div class="ct">${I.layers}Tokens</div><div class="big">${fmtTok(sum.tok)}</div><div class="sub"><span>${perM(fees, sum)} in fees per M tokens</span></div></div>
       <div class="callout" data-h="orange"><div class="ct">${I.pen}Output written</div><div class="big">${fmtTok(sum.out)}</div><div class="sub"><span>${fmtInt(sum.req)} requests · ${days} active days</span></div></div>
     </div>
+    ${breakdown("projects", "Projects on this plan", list.flatMap(o => o.rows), 3, "all cycles together")}
+    ${breakdown("models", "Models on this plan", list.flatMap(o => o.rows), 2, "all cycles together")}
     <h2 data-ol="Every cycle">Every cycle <span class="aside">${seg}</span></h2>
     <div class="card"><div class="chart" id="cycleBars"></div></div>
     <div class="tblwrap" style="margin-top:14px"><table><thead><tr><th>Cycle</th><th class="r">Fee</th><th class="r">API-eq</th><th class="r">Multiple</th><th class="r">Tokens</th><th class="r" title="Fee per million tokens of any kind">Fee / M tok</th><th class="r">Output</th><th class="r">Cache hit</th><th class="r">Requests</th><th class="r">Sessions</th><th class="r">Days</th><th>Top model</th><th>Billed as</th></tr></thead><tbody>
@@ -1163,11 +1169,13 @@ function viewPlan(p) {
     <p class="lede"><b>${feeTxt(cur.f)}</b> → <b>${cur.t.cost ? fmtUSD(cur.t.cost) : "—"}</b> API-equivalent${(cur.f.usd || cur.f.list_usd) && cur.t.cost ? ` (<b>${cycleMult(cur.t.cost, cur.f)}</b>)` : ""} · <b>${fmtTok(cur.t.tok)}</b> tokens · ${fmtInt(cur.t.req)} requests · ${cur.f.sessions} sessions · ${cur.days} active days${cur.days && cur.t.cost ? ` · ${fmtUSD(cur.t.cost / cur.days)} per active day` : ""}</p>
     <div class="card"><div class="chart" id="cycleDays"></div></div>
     <div class="card" style="margin-top:14px">${composition(cur.t)}</div>
-    ${breakdown("Models", 2, k => mk(k, FAM[MODEL[k].family].hue, "sm"))}
-    ${breakdown("Projects", 3, k => esc(D.projects[k]))}`;
+    ${breakdown("cycle-projects", "Projects in this cycle", cur.rows, 3, `${niceD(cur.f.start)} → ${niceD(cur.f.end)}`)}
+    ${breakdown("cycle-models", "Models in this cycle", cur.rows, 2, `${niceD(cur.f.start)} → ${niceD(cur.f.end)}`)}`;
   cycleBars($("#cycleBars"), list, cur.f);
   stackedBars($("#cycleDays"), cur.rows, cur.f.start, cur.live ? ANCHOR : cur.f.end);
   $("#cycleDays").querySelectorAll(".hit").forEach(h => { h.onclick = null; h.style.cursor = "default"; });
+  $("#note").querySelectorAll("[data-planall]").forEach(b2 => b2.onclick = () => { const id = b2.dataset.planall; S.planAll.has(id) ? S.planAll.delete(id) : S.planAll.add(id); render(); });
+  $("#note").querySelectorAll("tr[data-planproj]").forEach(tr => tr.onclick = () => { setState({ project: +tr.dataset.planproj, tab: "overview" }); $("#scroll").scrollTop = 0; });
   $("#planBack").onclick = () => { setState({ plan: null, cycle: null }); $("#scroll").scrollTop = 0; };
   $("#note").querySelectorAll("[data-metric] button").forEach(b2 => b2.onclick = () => setState({ metric: b2.dataset.m }));
   $("#note").querySelectorAll("tr[data-cycle]").forEach(tr => tr.onclick = () => { setState({ cycle: tr.dataset.cycle }); $("#cycleDetail").scrollIntoView({ behavior: "smooth" }); });

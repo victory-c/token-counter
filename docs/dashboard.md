@@ -104,7 +104,8 @@ subscription fees, split over the usage they paid for.
 The Spend tab compares each charge only with the usage in the billing cycle it
 paid for, so a month never counts tools you have no charge for. Plans someone else pays
 are included, labelled with who pays, but stay out of what you paid. Click a
-subscription there, or on the Overview, for every past cycle: fee, tokens,
+subscription there, or on the Overview, for what each project used of it (fee,
+API-equivalent value and tokens), and for every past cycle: fee, tokens,
 API-equivalent value, multiple, and the models and projects behind them.
 
 ### `api_credits`: credits that expire
